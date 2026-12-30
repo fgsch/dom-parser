@@ -19,6 +19,7 @@ format-check: ## Check code formatting
 
 lint: ## Run clippy with warnings denied
 	cargo clippy --locked --all-targets --all-features -- -D warnings
+	cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 
 test: ## Run tests, benchmark smoke tests, and documentation examples
 	cargo test --locked --all-targets --all-features
@@ -42,8 +43,8 @@ fuzz: ## Run AFL fuzzing (run in fuzz/), e.g. FUZZ_TARGET=dom_parse FUZZ_INPUT=i
 fuzz-build: ## Build an AFL fuzz target (run in fuzz/), e.g. FUZZ_TARGET=selector_match
 	$(MAKE) -C fuzz fuzz-build
 
-fuzz-check: ## Check all fuzz targets without AFL instrumentation
-	cargo check --locked --manifest-path fuzz/Cargo.toml --bins
+fuzz-check: ## Replay all fuzz seeds without AFL instrumentation
+	cargo test --locked --manifest-path fuzz/Cargo.toml --bins -- --no-capture
 
 fuzz-dom: ## Run DOM and fragment parsing fuzzing (run in fuzz/)
 	$(MAKE) -C fuzz fuzz-dom

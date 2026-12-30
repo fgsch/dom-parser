@@ -4,21 +4,24 @@ The fuzz package contains AFL++ harnesses for selector parsing, selector
 matching, and full-document/fragment parsing. Selector and HTML payloads are
 capped inside each harness after the input framing has been decoded.
 
-## Prerequisites
+## Corpus replay
 
-Install Rust, AFL++ and [`cargo-afl`](https://github.com/rust-fuzz/afl.rs). The
-exact AFL++ installation command is platform-specific; fuzzing is generally
-most convenient on Unix-like systems.
-
-```sh
-cargo install cargo-afl
-make fuzz-check       # ordinary Rust compilation, no AFL instrumentation
-```
-
-Run the remaining commands from the repository root. `make fuzz-build` accepts
-`FUZZ_TARGET=dom_parse`, `selector_match`, or `selector_parse`.
+Run `make fuzz-check` from the repository root to replay the files in
+`fuzz/in-dom`, `fuzz/in-match`, and `fuzz/in-parse` through their respective
+harnesses. This requires only Rust and Make, not AFL++. It runs as part of
+`make check` and CI on pull requests and pushes to `main`. If a test fails,
+the last seed printed by that test identifies the input to reproduce.
 
 ## Campaigns
+
+Install `cargo-afl` with a C compiler and Make available. It builds AFL++
+for the active Rust toolchain.
+
+```sh
+cargo install --locked cargo-afl --version 0.18.2
+```
+
+From the repository root, build and run a target:
 
 ```sh
 make fuzz-dom         # document and fragment parsing/traversal
@@ -26,7 +29,8 @@ make fuzz-parse       # selector parser
 make fuzz-match       # selector matching against parsed HTML
 ```
 
-AFL runs until interrupted with Ctrl-C. The default output directories are
+AFL runs until interrupted with Ctrl-C. To limit a run to five minutes, use
+`make fuzz-dom FUZZ_ARGS="-V 300"`. The default output directories are
 `fuzz/out-dom`, `fuzz/out-match`, and `fuzz/out-parse`. Resume an existing
 campaign by using `-` as the AFL input corpus while preserving its output
 directory, for example:
@@ -38,6 +42,15 @@ make fuzz FUZZ_TARGET=dom_parse FUZZ_INPUT=- FUZZ_OUT=out-dom
 Use `make -C fuzz clean` to remove AFL output directories and the fuzz package's
 build artifacts.
 
+## Scheduled fuzzing
+
+The **Fuzzing** workflow runs each target for five minutes on Linux every
+night. To run it manually, select **Actions → Fuzzing → Run workflow**.
+A crash or hang fails the affected job. For newly discovered failures,
+download the job's `afl-*.tar.gz` artifact and extract it at the repository
+root. If an initial seed fails, AFL++ reports its name in the job log instead
+of saving an artifact. Use the corresponding file in `fuzz/in-*`.
+
 ## Corpus formats
 
 ### `dom_parse`
@@ -48,6 +61,10 @@ bit 0 enables retention of up to eight parse errors and bit 1 enables scripting
 for fragment parsing. Full-document parsing uses the default options. The
 remaining bytes are HTML, capped at 4 KiB. The harness checks traversal,
 identity, parent/child, template, and selection invariants for both parses.
+
+For readable prefixes, `A` through `E` select the five contexts in order
+and `0` through `3` set the two flags. For example, `B1<tr><td>cell` parses
+the HTML in a `tbody` context with error retention enabled.
 
 ### `selector_match`
 
@@ -76,19 +93,19 @@ matching against `Selector::matches`.
 The entire file is interpreted as a selector after lossy UTF-8 decoding. At
 most 4 KiB is consumed.
 
-## Reproducing a crash
+## Reproducing a crash or hang
 
-AFL stores crashing inputs below the selected output directory. Locate them with:
+Locate saved inputs with:
 
 ```sh
-find fuzz/out-* -path '*/crashes/id:*' -type f
+find fuzz/out-* -type f \( -path '*/crashes/id:*' -o -path '*/hangs/id:*' \)
 ```
 
-After building the relevant target, feed the file to its instrumented binary:
+To replay a single input, build the relevant target and pipe the file to it:
 
 ```sh
 make -C fuzz fuzz-build FUZZ_TARGET=dom_parse
-fuzz/target/debug/dom_parse < fuzz/out-match/dom_parse/default/crashes/id:000000,...
+fuzz/target/debug/dom_parse < fuzz/out-dom/dom_parse/default/crashes/id:000000,...
 ```
 
 Use the actual path printed by `find`; AFL output layouts and crash filenames can

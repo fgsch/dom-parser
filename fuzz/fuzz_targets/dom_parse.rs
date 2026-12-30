@@ -31,6 +31,10 @@ fn fuzz_one(data: &[u8]) {
 
 fn exercise_document(document: &Document) {
     let mut roots = vec![document.root()];
+    #[expect(
+        clippy::mutable_key_type,
+        reason = "NodeRef equality and hashing depend only on document and node identity"
+    )]
     let mut visited_roots = HashSet::new();
 
     while let Some(root) = roots.pop() {
@@ -69,4 +73,12 @@ fn exercise_node(node: NodeRef<'_>) {
     let _ = node.as_text();
     let _ = node.as_comment();
     let _ = node.as_doctype();
+}
+
+#[cfg(test)]
+mod corpus;
+
+#[test]
+fn replay_corpus() {
+    corpus::replay("in-dom", fuzz_one);
 }

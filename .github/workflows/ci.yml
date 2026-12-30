@@ -18,10 +18,16 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            fuzz
       - run: make format-check
       - run: make lint
       - run: npx --yes markdownlint-cli@0.50.1 --disable MD013 -- "*.md"
-      - run: make fuzz-check
+      - name: Replay fuzz seeds
+        timeout-minutes: 5
+        run: make fuzz-check
       - run: make doc
 
   links:

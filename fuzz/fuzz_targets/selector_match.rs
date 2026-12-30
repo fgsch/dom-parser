@@ -67,3 +67,11 @@ fn find_separator(data: &[u8]) -> Option<usize> {
     data.windows(INPUT_SEPARATOR.len())
         .position(|window| window == INPUT_SEPARATOR)
 }
+
+#[cfg(test)]
+mod corpus;
+
+#[test]
+fn replay_corpus() {
+    corpus::replay("in-match", fuzz_one);
+}
