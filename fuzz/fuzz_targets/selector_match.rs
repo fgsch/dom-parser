@@ -9,6 +9,7 @@ use stable_set::StableSet;
 const MAX_HTML_SIZE: usize = 4 * 1024;
 const MAX_SELECTOR_SIZE: usize = 1024;
 const INPUT_SEPARATOR: &[u8] = b"\n---HTML---\n";
+const MAX_STANDALONE_ELEMENTS: usize = 256;
 
 fn main() {
     afl::fuzz!(|data: &[u8]| {
@@ -26,21 +27,30 @@ fn fuzz_one(data: &[u8]) {
         let selection = document.select_with(&selector);
         assert_eq!(document.select_first_with(&selector), selection.first());
 
-        let matches = selection.iter().collect::<Vec<_>>();
         assert_eq!(
-            matches.iter().copied().collect::<StableSet<_>>().len(),
-            matches.len()
+            selection.len(),
+            selection.iter().collect::<StableSet<_>>().len()
         );
 
         let all = document
             .select("*")
             .expect("universal selector should parse");
-        if all.len() <= 256 {
+        if all.len() <= MAX_STANDALONE_ELEMENTS {
             let standalone = all
                 .iter()
-                .filter(|element| selector.matches(element.node()))
-                .collect::<Vec<_>>();
-            assert_eq!(matches, standalone);
+                .filter(|element| selector.matches(element.node()));
+            assert!(selection.iter().eq(standalone));
+
+            // Scope the verified matches without running the matcher a second time.
+            if let Some(scope) = all.get(all.len() / 2) {
+                let root = scope.node();
+                let subtree = root.select_with(&selector);
+                assert_eq!(root.select_first_with(&selector), subtree.first());
+                let expected = selection.iter().filter(|element| {
+                    *element == scope || element.node().ancestors().any(|node| node == root)
+                });
+                assert!(subtree.iter().eq(expected));
+            }
         }
     }
 }

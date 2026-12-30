@@ -1,0 +1,3 @@
+main > article, article > p
+---HTML---
+<main><article><p>inside</p></article><article><p>outside</p></article></main>
