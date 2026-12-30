@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 //! Extract `<a>` links from HTML read on stdin.
 //!
 //! Run with a file on stdin:

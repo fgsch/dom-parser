@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 use super::parser::*;
 use super::*;
 use crate::parse;

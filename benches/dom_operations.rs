@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 //! Criterion benchmarks for parsing, traversal, and selector matching.
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};

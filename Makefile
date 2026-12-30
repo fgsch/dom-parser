@@ -1,13 +1,13 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help check format format-check lint markdown-check links-check readme-check test doc coverage coverage-html bench fuzz fuzz-build fuzz-check fuzz-dom fuzz-match fuzz-parse clean
+.PHONY: help check format format-check lint test doc coverage coverage-html bench fuzz fuzz-build fuzz-check fuzz-dom fuzz-match fuzz-parse clean
 
 help: ## Show available targets
 	@awk 'BEGIN { FS = ":.*## " } \
 		/^[[:alnum:]_-]+:.*## / { printf "\033[36m%-30s\033[0m %s\n", $$1, $$2 }' \
 		$(MAKEFILE_LIST)
 
-check: format-check lint markdown-check readme-check fuzz-check doc test ## Run the complete CI-equivalent validation suite
+check: format-check lint fuzz-check doc test ## Run standard local checks
 
 format: ## Format code
 	cargo fmt --all
@@ -18,23 +18,14 @@ format-check: ## Check code formatting
 	cargo fmt --manifest-path fuzz/Cargo.toml -- --check
 
 lint: ## Run clippy with warnings denied
-	cargo clippy --all-targets --all-features -- -D warnings
-
-markdown-check: ## Lint Markdown files
-	npx --yes markdownlint-cli2@0.18.1
-
-links-check: ## Check links in Markdown files (requires lychee)
-	lychee --config .lychee.toml --no-progress '**/*.md'
-
-readme-check: ## Compile every Rust example in README.md
-	python3 scripts/check_readme_examples.py
+	cargo clippy --locked --all-targets --all-features -- -D warnings
 
 test: ## Run tests, benchmark smoke tests, and documentation examples
-	cargo test --all-targets --all-features
-	cargo test --doc --all-features
+	cargo test --locked --all-targets --all-features
+	cargo test --locked --doc --all-features
 
 doc: ## Build documentation with warnings denied
-	RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps
+	RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
 
 coverage: ## Run cargo llvm-cov summary
 	cargo llvm-cov --summary-only
@@ -52,7 +43,7 @@ fuzz-build: ## Build an AFL fuzz target (run in fuzz/), e.g. FUZZ_TARGET=selecto
 	$(MAKE) -C fuzz fuzz-build
 
 fuzz-check: ## Check all fuzz targets without AFL instrumentation
-	cargo check --manifest-path fuzz/Cargo.toml --bins
+	cargo check --locked --manifest-path fuzz/Cargo.toml --bins
 
 fuzz-dom: ## Run DOM and fragment parsing fuzzing (run in fuzz/)
 	$(MAKE) -C fuzz fuzz-dom

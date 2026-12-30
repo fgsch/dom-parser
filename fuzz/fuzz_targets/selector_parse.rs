@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 use dom_parser::Selector;
 
 const MAX_INPUT_SIZE: usize = 4 * 1024;

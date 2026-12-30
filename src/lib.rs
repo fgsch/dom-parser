@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 //! HTML parsing, CSS selector queries, and tree traversal built on `html5ever`.
 //!
 //! The crate owns the parsed tree and exposes lightweight handles for walking
@@ -83,10 +86,12 @@
 //! text nodes. This differs from the whitespace-ignoring definition in
 //! Selectors Level 4. Pseudo-classes other than those listed above (notably
 //! `:has(...)`), pseudo-elements, CSS escapes, namespace selectors, and the
-//! full CSS identifier grammar are not supported. Unquoted attribute values
-//! are limited to the supported identifier grammar. Very large or deeply
-//! compound selectors are rejected to keep matching work bounded for
-//! untrusted selector input.
+//! full CSS identifier grammar are not supported. Quote attribute values
+//! that fall outside the supported identifier grammar, as in `[href="/tea"]`.
+//! Very large or deeply compound selectors are rejected to keep matching
+//! work bounded for untrusted selector input.
+
+#![cfg_attr(doctest, doc = include_str!("../README.md"))]
 
 mod dom;
 mod selectors;
