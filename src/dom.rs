@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 //! Owned DOM tree and the borrowed handles built on top of it.
 //!
 //! `sink` drives `html5ever`'s tree builder into a flat `Tree` of owned
@@ -247,6 +250,20 @@ impl Document {
     ///
     /// This is `true` once the parser reports more than
     /// [`ParseOpts::max_parse_errors`], including when the limit is zero.
+    ///
+    /// # Examples
+    ///
+    /// Both closing tags are unmatched, but only the first error is retained:
+    ///
+    /// ```
+    /// let options = dom_parser::ParseOpts {
+    ///     max_parse_errors: 1,
+    ///     ..dom_parser::ParseOpts::default()
+    /// };
+    /// let document = dom_parser::parse_with_options("<!doctype html><body></div></span>", options);
+    /// assert_eq!(document.parse_errors().len(), 1);
+    /// assert!(document.parse_errors_truncated());
+    /// ```
     #[must_use]
     pub fn parse_errors_truncated(&self) -> bool {
         self.tree.parse_errors_truncated
@@ -320,6 +337,7 @@ impl Document {
     /// assert_eq!(heading.text(), "Title");
     ///
     /// assert!(document.select_first("footer")?.is_none());
+    /// assert!(document.select_first("[").is_err());
     /// # Ok::<(), dom_parser::SelectorError>(())
     /// ```
     pub fn select_first(&self, selector: &str) -> Result<Option<ElementRef<'_>>, SelectorError> {

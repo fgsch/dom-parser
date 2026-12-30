@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 //! Selector matching and selection-local caches.
 
 use super::*;

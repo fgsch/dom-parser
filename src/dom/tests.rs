@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 use super::sink::Sink;
 use super::*;
 use html5ever::interface::tree_builder::{NodeOrText, TreeSink};

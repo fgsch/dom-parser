@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 //! `html5ever` tree-sink adapter for the owned DOM representation.
 
 use super::{Element, NodeData, NodeId, Tree};

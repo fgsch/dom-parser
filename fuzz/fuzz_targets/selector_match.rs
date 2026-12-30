@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 use dom_parser::{ElementRef, Selector, parse};
 use std::collections::HashSet;
 

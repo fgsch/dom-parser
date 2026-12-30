@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Federico G. Schwindt
+// SPDX-License-Identifier: MIT
+
 //! Allocation budgets for matcher hot paths.
 //!
 //! Run with `cargo test --test allocation_regressions -- --nocapture` to print
