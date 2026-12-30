@@ -9,6 +9,10 @@ use html5ever::interface::tree_builder::QuirksMode;
 use html5ever::ns;
 
 impl MatchContext {
+    // Each top-level alternative gets its own allowance. Nested selectors
+    // share it so uncached work cannot multiply with nesting depth.
+    const ANCESTOR_SCAN_BUDGET: u8 = 8;
+
     // Linear search is cheaper for the common case of a few selector chains.
     // Beyond this point, keep caches sorted and use binary search so wide
     // selector lists do not make every recursive cache lookup linear.
@@ -123,6 +127,15 @@ impl MatchContext {
         part_index: usize,
         node: NodeRef<'_>,
     ) -> bool {
+        if self.standalone {
+            return selector.matches_once(
+                node,
+                part_index - 1,
+                self,
+                NodeRef::previous_element_sibling,
+            );
+        }
+
         let Some(parent) = node.parent() else {
             return false;
         };
@@ -199,7 +212,10 @@ impl Selector {
     /// ```
     #[must_use]
     pub fn matches(&self, node: NodeRef<'_>) -> bool {
-        let mut context = MatchContext::default();
+        let mut context = MatchContext {
+            standalone: true,
+            ..MatchContext::default()
+        };
         self.matches_with_context(node, &mut context)
     }
 
@@ -208,6 +224,13 @@ impl Selector {
         node: NodeRef<'_>,
         context: &mut MatchContext,
     ) -> bool {
+        self.selectors.iter().any(|chain| {
+            context.ancestor_budget = MatchContext::ANCESTOR_SCAN_BUDGET;
+            chain.matches(node, context)
+        })
+    }
+
+    fn matches_nested(&self, node: NodeRef<'_>, context: &mut MatchContext) -> bool {
         self.selectors
             .iter()
             .any(|selector| selector.matches(node, context))
@@ -215,6 +238,10 @@ impl Selector {
 }
 
 impl SelectorChain {
+    fn cache_key(&self) -> usize {
+        self as *const Self as usize
+    }
+
     fn matches(&self, node: NodeRef<'_>, context: &mut MatchContext) -> bool {
         let last = self.parts.len() - 1;
         if last == 0 {
@@ -225,7 +252,7 @@ impl SelectorChain {
                 && self.matches_two_part(node, context);
         }
 
-        self.matches_through(node, last, context)
+        self.matches_at(node, last, context)
     }
 
     fn matches_prefix(
@@ -241,14 +268,79 @@ impl SelectorChain {
         }
     }
 
+    // Each prefix is reached through exactly one combinator. For `>`, `+`
+    // and `~` its cache records an exact match; for a descendant combinator
+    // it records a match at the given element OR anywhere above it.
     fn matches_through(&self, node: NodeRef<'_>, last: usize, context: &mut MatchContext) -> bool {
-        let chain = self as *const Self as usize;
-        let cacheable = last + 1 < self.parts.len();
-        if cacheable && let Some(matched) = context.chain_match(chain, last, node.node_index()) {
+        if context.standalone {
+            return self.matches_at(node, last, context);
+        }
+
+        let chain = self.cache_key();
+        if let Some(matched) = context.chain_match(chain, last, node.node_index()) {
             return matched;
         }
 
-        let matched = self.parts[last].compound.matches(node, context)
+        let matched = self.matches_at(node, last, context);
+        context.cache_chain_match(chain, self.parts.len(), last, node, matched);
+        matched
+    }
+
+    // A standalone search visits each candidate once. Keep nested searches
+    // one-shot too until the first miss forces us to try the prefix again.
+    fn matches_once<'a>(
+        &self,
+        mut node: NodeRef<'a>,
+        last: usize,
+        context: &mut MatchContext,
+        next: impl Fn(NodeRef<'a>) -> Option<NodeRef<'a>>,
+    ) -> bool {
+        let mut matched = false;
+        while let Some(candidate) = next(node) {
+            if self.matches_at(candidate, last, context) {
+                matched = true;
+                break;
+            }
+            context.standalone = false;
+            node = candidate;
+        }
+        context.standalone = true;
+        matched
+    }
+
+    fn matches_ancestor(&self, node: NodeRef<'_>, last: usize, context: &mut MatchContext) -> bool {
+        if context.standalone {
+            return self.matches_once(node, last, context, NodeRef::parent);
+        }
+
+        let chain = self.cache_key();
+        let mut scanned = 0;
+        let mut matched = false;
+        for ancestor in node.ancestors() {
+            if ancestor.as_element().is_none() {
+                break;
+            }
+            if let Some(found) = context.chain_match(chain, last, ancestor.node_index()) {
+                matched = found;
+                break;
+            }
+            scanned += 1;
+            if self.matches_at(ancestor, last, context) {
+                matched = true;
+                break;
+            }
+        }
+
+        // Every visited element has the same inclusive answer. Retrace the
+        // path rather than allocating a stack or recursing with DOM depth.
+        for ancestor in node.ancestors().take(scanned) {
+            context.cache_chain_match(chain, self.parts.len(), last, ancestor, matched);
+        }
+        matched
+    }
+
+    fn matches_at(&self, node: NodeRef<'_>, last: usize, context: &mut MatchContext) -> bool {
+        self.parts[last].compound.matches(node, context)
             && match self.parts[last].combinator {
                 Some(Combinator::AdjacentSibling) => node
                     .previous_element_sibling()
@@ -257,20 +349,12 @@ impl SelectorChain {
                     .parent()
                     .filter(|parent| parent.as_element().is_some())
                     .is_some_and(|parent| self.matches_through(parent, last - 1, context)),
-                Some(Combinator::Descendant) => node
-                    .ancestors()
-                    .filter(|ancestor| ancestor.as_element().is_some())
-                    .any(|ancestor| self.matches_through(ancestor, last - 1, context)),
+                Some(Combinator::Descendant) => self.matches_ancestor(node, last - 1, context),
                 Some(Combinator::GeneralSibling) => {
                     context.matches_general_sibling(self, last, node)
                 }
                 None => last == 0,
-            };
-
-        if cacheable {
-            context.cache_chain_match(chain, self.parts.len(), last, node, matched);
-        }
-        matched
+            }
     }
 
     fn matches_two_part(&self, node: NodeRef<'_>, context: &mut MatchContext) -> bool {
@@ -284,10 +368,28 @@ impl SelectorChain {
                 .parent()
                 .filter(|parent| parent.as_element().is_some())
                 .is_some_and(|parent| left.matches(parent, context)),
-            Some(Combinator::Descendant) => node
-                .ancestors()
-                .filter(|ancestor| ancestor.as_element().is_some())
-                .any(|ancestor| left.matches(ancestor, context)),
+            Some(Combinator::Descendant) => {
+                let mut current = node;
+                if !context.standalone
+                    && (context.chain_matches.is_empty()
+                        || context.chain_cache_index(self.cache_key()).is_none())
+                {
+                    while context.ancestor_budget != 0 {
+                        let Some(parent) = current.parent() else {
+                            return false;
+                        };
+                        if parent.as_element().is_none() {
+                            return false;
+                        }
+                        context.ancestor_budget -= 1;
+                        if left.matches(parent, context) {
+                            return true;
+                        }
+                        current = parent;
+                    }
+                }
+                self.matches_ancestor(current, 0, context)
+            }
             Some(Combinator::GeneralSibling) => context.matches_general_sibling(self, 1, node),
             None => false,
         }
@@ -296,6 +398,10 @@ impl SelectorChain {
 
 impl CompoundSelector {
     pub(super) fn matches(&self, node: NodeRef<'_>, context: &mut MatchContext) -> bool {
+        #[cfg(test)]
+        {
+            context.compound_checks += 1;
+        }
         let Some(element) = node.as_element() else {
             return false;
         };
@@ -347,14 +453,12 @@ impl PseudoClass {
             Self::FirstOfType => context
                 .position_info(node)
                 .is_some_and(|info| info.type_position == 1),
-            Self::Is(selector) | Self::Where(selector) => {
-                selector.matches_with_context(node, context)
-            }
+            Self::Is(selector) | Self::Where(selector) => selector.matches_nested(node, context),
             Self::LastChild => node.parent().is_some() && node.next_element_sibling().is_none(),
             Self::LastOfType => context
                 .position_info(node)
                 .is_some_and(|info| info.type_position == info.type_count),
-            Self::Not(selector) => !selector.matches_with_context(node, context),
+            Self::Not(selector) => !selector.matches_nested(node, context),
             Self::Root => node.is_root_element(),
             Self::NthChild(expr) => context
                 .position_info(node)

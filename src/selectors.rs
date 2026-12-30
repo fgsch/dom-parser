@@ -174,9 +174,13 @@ type MatchMap<K, V> = HashMap<K, V>;
 
 #[derive(Debug, Default)]
 pub(crate) struct MatchContext {
+    standalone: bool,
+    ancestor_budget: u8,
     positions: MatchMap<usize, PositionInfo>,
     general_sibling_boundaries: MatchMap<(usize, usize), Option<usize>>,
     chain_matches: Vec<ChainMatchCache>,
+    #[cfg(test)]
+    compound_checks: usize,
 }
 
 #[derive(Debug)]
