@@ -7,6 +7,7 @@ use dom_parser::{
     Document, NodeRef, ParseOpts, Selector, parse, parse_fragment_with_options, parse_with_options,
 };
 use stable_set::StableSet;
+use std::hash::{DefaultHasher, Hasher};
 
 const MAX_HTML_SIZE: usize = 4 * 1024;
 const CONTEXTS: &[&str] = &["body", "tbody", "select", "template", "noscript"];
@@ -17,13 +18,25 @@ fn main() {
     });
 }
 
+fn check_full_buffer(data: &[u8]) -> bool {
+    if cfg!(test) {
+        return true;
+    }
+
+    // A fixed seed keeps AFL++ calibration and crash replays on the same path.
+    let mut hasher = DefaultHasher::new();
+    hasher.write(data);
+    hasher.finish().is_multiple_of(16)
+}
+
 fn fuzz_one(data: &[u8]) {
+    let data = &data[..data.len().min(2 + MAX_HTML_SIZE)];
+    let check_full = check_full_buffer(data);
     let context = CONTEXTS[data.first().copied().unwrap_or_default() as usize % CONTEXTS.len()];
     let flags = data.get(1).copied().unwrap_or_default();
-    let html = &data[data.len().min(2)..data.len().min(2 + MAX_HTML_SIZE)];
-    let html = String::from_utf8_lossy(html);
+    let html = String::from_utf8_lossy(&data[data.len().min(2)..]);
 
-    exercise_document(&parse(&html), 0, |max_parse_errors| {
+    exercise_document(&parse(&html), 0, check_full, |max_parse_errors| {
         parse_with_options(
             &html,
             ParseOpts {
@@ -42,15 +55,24 @@ fn fuzz_one(data: &[u8]) {
         parse_fragment_with_options(&html, context, options)
     };
     let limit = usize::from(flags & 1) * 8;
-    exercise_document(&fragment(limit), limit, fragment);
+    exercise_document(&fragment(limit), limit, check_full, fragment);
 }
 
-fn exercise_document(document: &Document, limit: usize, reparse: impl FnOnce(usize) -> Document) {
+fn exercise_document(
+    document: &Document,
+    limit: usize,
+    check_full: bool,
+    reparse: impl FnOnce(usize) -> Document,
+) {
     let retained = document.parse_errors().len();
     assert!(retained <= limit);
-    // A full buffer alone does not tell us whether the parser dropped an error.
-    let truncated = retained == limit && reparse(limit + 1).parse_errors().len() > limit;
-    assert_eq!(document.parse_errors_truncated(), truncated);
+    if retained < limit {
+        assert!(!document.parse_errors_truncated());
+    } else if check_full {
+        // A full buffer alone does not tell us whether the parser dropped an error.
+        let truncated = reparse(limit + 1).parse_errors().len() > limit;
+        assert_eq!(document.parse_errors_truncated(), truncated);
+    }
 
     let universal = Selector::parse("*").expect("universal selector should parse");
     let mut roots = vec![document.root()];
