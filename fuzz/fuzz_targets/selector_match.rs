@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Federico G. Schwindt
 // SPDX-License-Identifier: MIT
 
-use dom_parser::{ElementRef, Selector, parse};
-use std::collections::HashSet;
+mod stable_set;
+
+use dom_parser::{Selector, parse};
+use stable_set::StableSet;
 
 const MAX_HTML_SIZE: usize = 4 * 1024;
 const MAX_SELECTOR_SIZE: usize = 1024;
@@ -26,11 +28,7 @@ fn fuzz_one(data: &[u8]) {
 
         let matches = selection.iter().collect::<Vec<_>>();
         assert_eq!(
-            matches
-                .iter()
-                .copied()
-                .collect::<HashSet<ElementRef<'_>>>()
-                .len(),
+            matches.iter().copied().collect::<StableSet<_>>().len(),
             matches.len()
         );
 

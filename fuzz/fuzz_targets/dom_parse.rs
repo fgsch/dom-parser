@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Federico G. Schwindt
 // SPDX-License-Identifier: MIT
 
+mod stable_set;
+
 use dom_parser::{Document, NodeRef, ParseOpts, parse, parse_fragment_with_options};
-use std::collections::HashSet;
+use stable_set::StableSet;
 
 const MAX_HTML_SIZE: usize = 4 * 1024;
 const CONTEXTS: &[&str] = &["body", "tbody", "select", "template", "noscript"];
@@ -35,14 +37,14 @@ fn exercise_document(document: &Document) {
         clippy::mutable_key_type,
         reason = "NodeRef equality and hashing depend only on document and node identity"
     )]
-    let mut visited_roots = HashSet::new();
+    let mut visited_roots = StableSet::default();
 
     while let Some(root) = roots.pop() {
         assert!(visited_roots.insert(root));
         let descendants = root.descendants().collect::<Vec<_>>();
         assert_eq!(
             descendants.len(),
-            descendants.iter().copied().collect::<HashSet<_>>().len()
+            descendants.iter().copied().collect::<StableSet<_>>().len()
         );
 
         for node in descendants {
