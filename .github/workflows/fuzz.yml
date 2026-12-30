@@ -18,7 +18,7 @@ jobs:
       matrix:
         target: [dom, match, parse]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -34,6 +34,23 @@ jobs:
           AFL_SKIP_CPUFREQ: "1"
           AFL_EXIT_ON_SEED_ISSUES: "1"
         run: make fuzz-${{ matrix.target }} FUZZ_ARGS="-V 300"
+      - name: Summarize AFL++ results
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s globstar nullglob
+          for stats in fuzz/out-*/**/fuzzer_stats; do
+            awk '
+              $2 == ":" { stat[$1] = $3 }
+              END {
+                print "### AFL++ (${{ matrix.target }})\n"
+                print "| Bitmap coverage | Stability | Execs/s | New inputs | Crashes | Hangs |"
+                print "| ---: | ---: | ---: | ---: | ---: | ---: |"
+                printf "| %s | %s | %s | %s | %s | %s |\n",
+                  stat["bitmap_cvg"], stat["stability"], stat["execs_per_sec"],
+                  stat["corpus_found"], stat["saved_crashes"], stat["saved_hangs"]
+              }
+            ' "$stats" >> "$GITHUB_STEP_SUMMARY"
+          done
       - name: Check for crashes and hangs
         if: ${{ !cancelled() }}
         run: |

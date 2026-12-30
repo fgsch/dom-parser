@@ -13,7 +13,7 @@ jobs:
     name: Formatting, linting, and documentation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -25,16 +25,18 @@ jobs:
       - run: make format-check
       - run: make lint
       - run: npx --yes markdownlint-cli@0.50.1 --disable MD013 -- "*.md"
-      - name: Replay fuzz seeds
+      - name: Replay fuzz seeds with and without cfg(fuzzing)
         timeout-minutes: 5
-        run: make fuzz-check
+        run: |
+          make fuzz-check
+          RUSTFLAGS="--cfg fuzzing" make fuzz-check
       - run: make doc
 
   links:
     name: Documentation links
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: lycheeverse/lychee-action@v2
         with:
           args: >-
@@ -58,7 +60,7 @@ jobs:
             rust: stable
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.rust }}
