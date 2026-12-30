@@ -36,6 +36,7 @@ jobs:
         run: make fuzz-${{ matrix.target }} FUZZ_ARGS="-V 300"
       - name: Summarize AFL++ results
         if: ${{ !cancelled() }}
+        shell: bash
         run: |
           shopt -s globstar nullglob
           for stats in fuzz/out-*/**/fuzzer_stats; do
@@ -48,7 +49,7 @@ jobs:
                   stat["bitmap_cvg"], stat["stability"], stat["execs_per_sec"],
                   stat["corpus_found"], stat["saved_crashes"], stat["saved_hangs"]
               }
-            ' "$stats" >> "$GITHUB_STEP_SUMMARY"
+            ' "$stats" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Check for crashes and hangs
         if: ${{ !cancelled() }}

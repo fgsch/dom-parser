@@ -47,8 +47,9 @@ build artifacts.
 ## Scheduled fuzzing
 
 The **Fuzzing** workflow runs each target for five minutes on Linux every
-night. Each job summary reports bitmap coverage, stability, executions per
-second, new corpus inputs, crashes, and hangs. To run it manually, select
+night. Each job reports bitmap coverage, stability, executions per second,
+new corpus inputs, crashes, and hangs in both the job summary and the workflow
+logs. To run it manually, select
 **Actions → Fuzzing → Run workflow**.
 A crash or hang fails the affected job. For newly discovered failures,
 download the job's `afl-*.tar.gz` artifact and extract it at the repository
