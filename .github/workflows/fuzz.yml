@@ -1,0 +1,53 @@
+name: Fuzzing
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: AFL++ (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [dom, match, parse]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          # cargo-afl installs a toolchain-specific runtime outside Cargo's bin directory.
+          cache-bin: false
+      - run: cargo install --locked cargo-afl --version 0.18.2
+      - name: Report crashes directly to AFL++ instead of the system crash handler
+        run: sudo sysctl -w kernel.core_pattern=core
+      - name: Fuzz for five minutes
+        env:
+          AFL_NO_UI: "1"
+          AFL_SKIP_CPUFREQ: "1"
+          AFL_EXIT_ON_SEED_ISSUES: "1"
+        run: make fuzz-${{ matrix.target }} FUZZ_ARGS="-V 300"
+      - name: Check for crashes and hangs
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s globstar nullglob
+          findings=(fuzz/out-*/**/{crashes,hangs}/id:*)
+          if (( ${#findings[@]} )); then
+            echo "::error::AFL++ saved ${#findings[@]} crashing or hanging inputs"
+            # AFL++ filenames contain colons, which artifact uploads reject.
+            tar -czf "afl-${{ matrix.target }}.tar.gz" "${findings[@]}"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          path: afl-${{ matrix.target }}.tar.gz
+          archive: false
+          if-no-files-found: ignore

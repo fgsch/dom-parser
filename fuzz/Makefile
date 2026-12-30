@@ -12,10 +12,10 @@ help: ## Show available targets
 		$(MAKEFILE_LIST)
 
 fuzz: fuzz-build ## Run AFL fuzzing, e.g. FUZZ_TARGET=dom_parse FUZZ_INPUT=in-dom FUZZ_OUT=out-dom
-	mkdir -p $(FUZZ_OUT) && cargo afl fuzz -i $(FUZZ_INPUT) -o $(FUZZ_OUT)/$(FUZZ_TARGET) target/debug/$(FUZZ_TARGET)
+	mkdir -p $(FUZZ_OUT) && cargo afl fuzz -i $(FUZZ_INPUT) -o $(FUZZ_OUT)/$(FUZZ_TARGET) $(FUZZ_ARGS) target/debug/$(FUZZ_TARGET)
 
 fuzz-build: ## Build an AFL fuzz target, e.g. FUZZ_TARGET=selector_match
-	cargo afl build --bin $(FUZZ_TARGET)
+	cargo afl build --locked --bin $(FUZZ_TARGET)
 
 fuzz-dom: FUZZ_TARGET = dom_parse
 fuzz-dom: FUZZ_INPUT = in-dom

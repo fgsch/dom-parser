@@ -17,3 +17,11 @@ fn fuzz_one(data: &[u8]) {
 
     let _ = Selector::parse(&selector);
 }
+
+#[cfg(test)]
+mod corpus;
+
+#[test]
+fn replay_corpus() {
+    corpus::replay("in-parse", fuzz_one);
+}
