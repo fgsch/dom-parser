@@ -24,6 +24,7 @@ harness = false
 
 [lints.rust]
 missing_docs = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [lints.clippy]
 missing_errors_doc = "deny"

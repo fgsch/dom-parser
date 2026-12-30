@@ -7,7 +7,6 @@ use super::*;
 use crate::dom::{ElementRef, NodeRef, html_space_tokens};
 use html5ever::interface::tree_builder::QuirksMode;
 use html5ever::ns;
-use std::collections::HashMap;
 
 impl MatchContext {
     // Linear search is cheaper for the common case of a few selector chains.
@@ -89,7 +88,7 @@ impl MatchContext {
 
     fn compute_positions(&mut self, parent: NodeRef<'_>) {
         let mut children = Vec::new();
-        let mut type_counts = HashMap::new();
+        let mut type_counts = MatchMap::default();
 
         for (index, child) in parent
             .children()
