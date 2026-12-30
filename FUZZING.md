@@ -9,8 +9,10 @@ capped inside each harness after the input framing has been decoded.
 Run `make fuzz-check` from the repository root to replay the files in
 `fuzz/in-dom`, `fuzz/in-match`, and `fuzz/in-parse` through their respective
 harnesses. This requires only Rust and Make, not AFL++. It runs as part of
-`make check` and CI on pull requests and pushes to `main`. If a test fails,
-the last seed printed by that test identifies the input to reproduce.
+`make check`. On pull requests and pushes to `main`, CI also replays the seeds
+with `RUSTFLAGS="--cfg fuzzing" make fuzz-check` to exercise the fuzzing build.
+If a test fails, the last seed printed by that test identifies the input to
+reproduce.
 
 ## Campaigns
 
@@ -45,7 +47,9 @@ build artifacts.
 ## Scheduled fuzzing
 
 The **Fuzzing** workflow runs each target for five minutes on Linux every
-night. To run it manually, select **Actions → Fuzzing → Run workflow**.
+night. Each job summary reports bitmap coverage, stability, executions per
+second, new corpus inputs, crashes, and hangs. To run it manually, select
+**Actions → Fuzzing → Run workflow**.
 A crash or hang fails the affected job. For newly discovered failures,
 download the job's `afl-*.tar.gz` artifact and extract it at the repository
 root. If an initial seed fails, AFL++ reports its name in the job log instead
