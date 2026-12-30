@@ -161,8 +161,7 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
         (&articles, ":is(:root article)", 1_000),
         (&articles, ":where(:root article)", 1_000),
         (&articles, ":not(:root article)", 0),
-        // The first parent or sibling matches, even though matching it
-        // requires an ancestor search beyond the short-scan budget.
+        // Complex prefixes that match the first parent or sibling.
         (&deep_articles, ":is(body section) article", 1_000),
         (&deep_articles, ":is(body article) ~ article", 999),
         (&deep_articles, ":is(div > div > section) article", 1_000),
@@ -171,7 +170,6 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
             ":is(div > section > article) ~ article",
             999,
         ),
-        // Exceed the short-scan threshold even without any pseudo on the left.
         (&divs, ":is(body div)", 256),
         (&divs, ":where(body div)", 256),
         (&divs, ":not(section div)", 256),

@@ -13,9 +13,7 @@ impl MatchContext {
     // share it so uncached work cannot multiply with nesting depth.
     const ANCESTOR_SCAN_BUDGET: u8 = 8;
 
-    // Linear search is cheaper for the common case of a few selector chains.
-    // Beyond this point, keep caches sorted and use binary search so wide
-    // selector lists do not make every recursive cache lookup linear.
+    // Linear search is cheaper for small caches; use binary search for larger ones.
     const CHAIN_CACHE_LINEAR_SEARCH_THRESHOLD: usize = 8;
 
     fn chain_cache_index(&self, chain: usize) -> Option<usize> {
@@ -286,8 +284,7 @@ impl SelectorChain {
         matched
     }
 
-    // A standalone search visits each candidate once. Keep nested searches
-    // one-shot too until the first miss forces us to try the prefix again.
+    // Caching the prefix only pays off after the first miss.
     fn matches_once<'a>(
         &self,
         mut node: NodeRef<'a>,
@@ -509,7 +506,6 @@ fn element_is_empty(node: NodeRef<'_>) -> bool {
 
 fn tag_matches(element: ElementRef<'_>, expected: &str) -> bool {
     let name = element.name();
-    // Atom implements both AsRef<str> and AsRef<[u8]>.
     let local_name: &str = name.local.as_ref();
     if name.ns == ns!(html) {
         local_name.eq_ignore_ascii_case(expected)

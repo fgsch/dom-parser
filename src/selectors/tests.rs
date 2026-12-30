@@ -775,8 +775,7 @@ fn root_pseudo_matches_document_root_only() {
 fn root_pseudo_matches_fragment_top_element() {
     let fragment = parse_fragment("<tr><td>One</td><td>Two</td></tr>", "tbody");
 
-    // html5ever parses fragments inside the context element's ancestor chain,
-    // so the document root element is still `<html>`.
+    // Fragment parsing creates a synthetic <html> root.
     let root = fragment.select(":root").unwrap();
     assert_eq!(root.len(), 1);
     assert_eq!(root.first().unwrap().tag_name(), "html");
@@ -1357,8 +1356,7 @@ fn nested_descendant_misses_bound_repeated_work_on_shallow_trees() {
     let mut context = MatchContext::default();
     assert!(!selector.matches_with_context(target.node(), &mut context));
 
-    // Allow both sides of each descendant combinator plus headroom for
-    // the initial uncached checks, without pinning an exact visit count.
+    // Allow for both sides of each combinator and the initial uncached scans.
     let combinators = 4;
     let limit = 3 * combinators * target.ancestors().count();
     assert!(

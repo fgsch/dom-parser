@@ -41,7 +41,6 @@ fn fuzz_one(data: &[u8]) {
                 .filter(|element| selector.matches(element.node()));
             assert!(selection.iter().eq(standalone));
 
-            // Scope the verified matches without running the matcher a second time.
             if let Some(scope) = all.get(all.len() / 2) {
                 let root = scope.node();
                 let subtree = root.select_with(&selector);

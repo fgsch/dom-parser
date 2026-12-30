@@ -19,7 +19,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let html = read_input()?;
     let document = dom_parser::parse(&html);
 
-    // Parse the selector once and reuse it across queries.
     let anchor = Selector::parse("a")?;
 
     let links: Vec<_> = document
