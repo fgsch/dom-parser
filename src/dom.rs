@@ -16,7 +16,9 @@ use html5ever::{Attribute, ParseOpts as Html5everParseOpts, QualName, ns};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroUsize;
 
+pub(crate) mod positions;
 mod sink;
 
 pub(crate) fn html_space_tokens(value: &str) -> impl Iterator<Item = &str> {
@@ -494,27 +496,23 @@ impl<'a> NodeRef<'a> {
     }
 
     pub(crate) fn previous_element_sibling(self) -> Option<NodeRef<'a>> {
-        let mut sibling = self.node().previous_sibling;
-        while let Some(id) = sibling {
-            let node = self.wrap(id);
-            if node.as_element().is_some() {
-                return Some(node);
-            }
-            sibling = node.node().previous_sibling;
-        }
-        None
+        self.element_sibling(false)
     }
 
-    pub(crate) fn next_element_sibling(self) -> Option<NodeRef<'a>> {
-        let mut sibling = self.node().next_sibling;
-        while let Some(id) = sibling {
-            let node = self.wrap(id);
-            if node.as_element().is_some() {
-                return Some(node);
+    fn find_element_sibling(self, forward: bool) -> Option<NodeRef<'a>> {
+        let mut current = self.node();
+        loop {
+            let id = if forward {
+                current.next_sibling?
+            } else {
+                current.previous_sibling?
+            };
+            let sibling = self.wrap(id);
+            current = sibling.node();
+            if matches!(current.data, NodeData::Element(_)) {
+                return Some(sibling);
             }
-            sibling = node.node().next_sibling;
         }
-        None
     }
 
     /// Return child nodes in document order.
@@ -740,7 +738,7 @@ impl<'a> NodeRef<'a> {
     }
 
     pub(crate) fn node_index(self) -> usize {
-        self.id.0
+        self.id.index()
     }
 
     pub(crate) fn node_count(self) -> usize {
@@ -860,7 +858,7 @@ impl<'a> Iterator for Children<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let id = self.next?;
-        self.next = self.document.tree.nodes[id.0].next_sibling;
+        self.next = self.document.tree.node(id).next_sibling;
         Some(NodeRef {
             document: self.document,
             id,
@@ -888,7 +886,7 @@ impl<'a> Iterator for Descendants<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let id = self.stack.pop()?;
-        let node = &self.document.tree.nodes[id.0];
+        let node = self.document.tree.node(id);
 
         if let Some(sibling) = node.next_sibling {
             self.stack.push(sibling);
@@ -923,7 +921,7 @@ impl<'a> Iterator for ElementDescendants<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(id) = self.stack.pop() {
-            let node = &self.document.tree.nodes[id.0];
+            let node = self.document.tree.node(id);
 
             if let Some(sibling) = node.next_sibling {
                 self.stack.push(sibling);
@@ -956,7 +954,7 @@ impl<'a> Iterator for Ancestors<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let id = self.next?;
-        self.next = self.document.tree.nodes[id.0].parent;
+        self.next = self.document.tree.node(id).parent;
         Some(NodeRef {
             document: self.document,
             id,
@@ -1264,15 +1262,19 @@ struct Tree {
     quirks_mode: QuirksMode,
     parse_errors: Vec<String>,
     parse_errors_truncated: bool,
+    #[cfg(test)]
+    node_reads: std::cell::Cell<usize>,
 }
 
 impl Tree {
     fn new() -> Self {
         let mut tree = Self {
-            document: NodeId(0),
+            document: NodeId::new(0),
             nodes: Vec::new(),
             quirks_mode: QuirksMode::NoQuirks,
             parse_errors: Vec::new(),
+            #[cfg(test)]
+            node_reads: std::cell::Cell::new(0),
             parse_errors_truncated: false,
         };
         tree.document = tree.push(NodeData::Document);
@@ -1280,7 +1282,7 @@ impl Tree {
     }
 
     fn push(&mut self, data: NodeData) -> NodeId {
-        let id = NodeId(self.nodes.len());
+        let id = NodeId::new(self.nodes.len());
         self.nodes.push(Node::new(data));
         id
     }
@@ -1290,10 +1292,10 @@ impl Tree {
         let mut pending = vec![self.document];
 
         while let Some(id) = pending.pop() {
-            if reachable[id.0] {
+            if reachable[id.index()] {
                 continue;
             }
-            reachable[id.0] = true;
+            reachable[id.index()] = true;
 
             let node = self.node(id);
             if let Some(next_sibling) = node.next_sibling {
@@ -1318,13 +1320,13 @@ impl Tree {
             Vec::with_capacity(reachable.iter().filter(|reachable| **reachable).count());
         for (old_index, node) in std::mem::take(&mut self.nodes).into_iter().enumerate() {
             if reachable[old_index] {
-                remapped[old_index] = Some(NodeId(nodes.len()));
+                remapped[old_index] = Some(NodeId::new(nodes.len()));
                 nodes.push(node);
             }
         }
 
         let remap = |id: NodeId| {
-            remapped[id.0].expect("reachable nodes only reference other reachable nodes")
+            remapped[id.index()].expect("reachable nodes only reference other reachable nodes")
         };
         let remap_optional = |id: &mut Option<NodeId>| {
             if let Some(old_id) = *id {
@@ -1348,11 +1350,13 @@ impl Tree {
     }
 
     fn node(&self, id: NodeId) -> &Node {
-        &self.nodes[id.0]
+        #[cfg(test)]
+        self.node_reads.set(self.node_reads.get() + 1);
+        &self.nodes[id.index()]
     }
 
     fn node_mut(&mut self, id: NodeId) -> &mut Node {
-        &mut self.nodes[id.0]
+        &mut self.nodes[id.index()]
     }
 
     fn element(&self, id: NodeId) -> Option<&Element> {
@@ -1462,9 +1466,22 @@ impl Tree {
     }
 }
 
+// Reserve zero for absent links so each Option<NodeId> fits in one word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct NodeId(usize);
+struct NodeId(NonZeroUsize);
 
+impl NodeId {
+    fn new(index: usize) -> Self {
+        Self(NonZeroUsize::new(index + 1).unwrap())
+    }
+
+    fn index(self) -> usize {
+        self.0.get() - 1
+    }
+}
+
+// Group the traversal links before NodeData for locality.
+#[repr(C)]
 #[derive(Debug, Clone)]
 struct Node {
     parent: Option<NodeId>,
@@ -1512,6 +1529,7 @@ struct Element {
     attrs: Vec<Attribute>,
     attr_index: Option<HashMap<String, usize>>,
     template_contents: Option<NodeId>,
+    siblings: positions::SiblingCache,
     mathml_annotation_xml_integration_point: bool,
 }
 
@@ -1531,6 +1549,7 @@ impl Element {
             attrs,
             attr_index,
             template_contents,
+            siblings: positions::SiblingCache::default(),
             mathml_annotation_xml_integration_point,
         }
     }

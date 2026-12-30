@@ -168,15 +168,16 @@ pub struct Selector {
 
 // Keep hash probes reproducible during AFL++ calibration, but only in fuzz builds.
 #[cfg(fuzzing)]
-type MatchMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<std::hash::DefaultHasher>>;
+pub(crate) type MatchMap<K, V> =
+    HashMap<K, V, std::hash::BuildHasherDefault<std::hash::DefaultHasher>>;
 #[cfg(not(fuzzing))]
-type MatchMap<K, V> = HashMap<K, V>;
+pub(crate) type MatchMap<K, V> = HashMap<K, V>;
 
 #[derive(Debug, Default)]
 pub(crate) struct MatchContext {
     standalone: bool,
+    top_level_chain: usize,
     ancestor_budget: u8,
-    positions: MatchMap<usize, PositionInfo>,
     general_sibling_boundaries: MatchMap<(usize, usize), Option<usize>>,
     chain_matches: Vec<ChainMatchCache>,
     #[cfg(test)]
@@ -187,14 +188,6 @@ pub(crate) struct MatchContext {
 struct ChainMatchCache {
     chain: usize,
     parts: Vec<Option<Vec<u8>>>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PositionInfo {
-    child_position: usize,
-    child_count: usize,
-    type_position: usize,
-    type_count: usize,
 }
 
 const MAX_NOT_DEPTH: usize = 64;

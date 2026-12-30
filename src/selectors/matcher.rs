@@ -4,9 +4,16 @@
 //! Selector matching and selection-local caches.
 
 use super::*;
+use crate::dom::positions::Position;
 use crate::dom::{ElementRef, NodeRef, html_space_tokens};
 use html5ever::interface::tree_builder::QuirksMode;
 use html5ever::ns;
+
+enum ChainLookup {
+    NoBitmap,
+    Unknown,
+    Known(bool),
+}
 
 impl MatchContext {
     // Each top-level alternative gets its own allowance. Nested selectors
@@ -28,14 +35,18 @@ impl MatchContext {
         }
     }
 
-    fn chain_match(&self, chain: usize, part: usize, node: usize) -> Option<bool> {
-        let index = self.chain_cache_index(chain)?;
-        let states = self.chain_matches[index].parts.get(part)?.as_ref()?;
+    fn chain_match(&self, chain: usize, part: usize, node: usize) -> ChainLookup {
+        let Some(states) = self
+            .chain_cache_index(chain)
+            .and_then(|index| self.chain_matches[index].parts[part].as_ref())
+        else {
+            return ChainLookup::NoBitmap;
+        };
         let shift = (node % 4) * 2;
         match (states[node / 4] >> shift) & 0b11 {
-            1 => Some(false),
-            2 => Some(true),
-            _ => None,
+            1 => ChainLookup::Known(false),
+            2 => ChainLookup::Known(true),
+            _ => ChainLookup::Unknown,
         }
     }
 
@@ -76,47 +87,8 @@ impl MatchContext {
     // parent-wide cache before repeated long scans become quadratic.
     const GENERAL_SIBLING_CACHE_THRESHOLD: usize = 16;
 
-    fn position_info(&mut self, node: NodeRef<'_>) -> Option<PositionInfo> {
-        node.as_element()?;
-        let parent = node.parent()?;
-        let node_index = node.node_index();
-
-        if !self.positions.contains_key(&node_index) {
-            self.compute_positions(parent);
-        }
-
-        self.positions.get(&node_index).copied()
-    }
-
-    fn compute_positions(&mut self, parent: NodeRef<'_>) {
-        let mut children = Vec::new();
-        let mut type_counts = MatchMap::default();
-
-        for (index, child) in parent
-            .children()
-            .filter_map(NodeRef::as_element)
-            .enumerate()
-        {
-            let name = child.name();
-            let type_position = type_counts.entry((&name.ns, &name.local)).or_insert(0);
-            *type_position += 1;
-            children.push((child, index + 1, *type_position));
-        }
-
-        let child_count = children.len();
-        for (child, child_position, type_position) in children {
-            let name = child.name();
-            let type_count = type_counts[&(&name.ns, &name.local)];
-            self.positions.insert(
-                child.node().node_index(),
-                PositionInfo {
-                    child_position,
-                    child_count,
-                    type_position,
-                    type_count,
-                },
-            );
-        }
+    fn follows_boundary(node: NodeRef<'_>, first_match: Option<usize>) -> bool {
+        first_match.is_some_and(|first| Position::Child.get(node).is_some_and(|rank| rank > first))
     }
 
     fn matches_general_sibling(
@@ -140,18 +112,10 @@ impl MatchContext {
         // Selector parts remain at stable addresses for the duration of a
         // selection, which makes the part following the prefix a cheap cache
         // identity.
-        let key = (
-            &selector.parts[part_index] as *const SelectorPart as usize,
-            parent.node_index(),
-        );
-
-        if let Some(first_match) = self.general_sibling_boundaries.get(&key).copied() {
-            let position = self
-                .positions
-                .get(&node.node_index())
-                .expect("cached general-sibling parents have child positions")
-                .child_position;
-            return first_match.is_some_and(|first_match| first_match < position);
+        let part = &selector.parts[part_index] as *const SelectorPart as usize;
+        let boundary_key = (part, parent.node_index());
+        if let Some(first_match) = self.general_sibling_boundaries.get(&boundary_key).copied() {
+            return Self::follows_boundary(node, first_match);
         }
 
         let mut scanned = 0;
@@ -163,10 +127,6 @@ impl MatchContext {
 
             scanned += 1;
             if scanned >= Self::GENERAL_SIBLING_CACHE_THRESHOLD {
-                let position = self
-                    .position_info(node)
-                    .expect("element siblings with parents have positions")
-                    .child_position;
                 let first_match = parent
                     .children()
                     .filter_map(NodeRef::as_element)
@@ -176,13 +136,13 @@ impl MatchContext {
                             .matches_prefix(sibling.node(), part_index, self)
                             .then_some(index + 1)
                     });
-                self.general_sibling_boundaries.insert(key, first_match);
-                return first_match.is_some_and(|first_match| first_match < position);
+                self.general_sibling_boundaries
+                    .insert(boundary_key, first_match);
+                return Self::follows_boundary(node, first_match);
             }
 
             sibling = previous.previous_element_sibling();
         }
-
         false
     }
 }
@@ -223,6 +183,7 @@ impl Selector {
         context: &mut MatchContext,
     ) -> bool {
         self.selectors.iter().any(|chain| {
+            context.top_level_chain = chain.cache_key();
             context.ancestor_budget = MatchContext::ANCESTOR_SCAN_BUDGET;
             chain.matches(node, context)
         })
@@ -275,11 +236,24 @@ impl SelectorChain {
         }
 
         let chain = self.cache_key();
-        if let Some(matched) = context.chain_match(chain, last, node.node_index()) {
+        let lookup = context.chain_match(chain, last, node.node_index());
+        if let ChainLookup::Known(matched) = lookup {
             return matched;
         }
 
-        let matched = self.matches_at(node, last, context);
+        let compound = &self.parts[last].compound;
+        let local_match = compound.matches(node, context);
+        // Avoid allocating a bitmap solely for top-level sibling tag misses.
+        // Nested selectors can revisit the same sibling for every child.
+        if !local_match
+            && matches!(lookup, ChainLookup::NoBitmap)
+            && chain == context.top_level_chain
+            && self.parts[last + 1].combinator == Some(Combinator::GeneralSibling)
+            && compound.is_tag_only()
+        {
+            return false;
+        }
+        let matched = local_match && self.matches_combinator(node, last, context);
         context.cache_chain_match(chain, self.parts.len(), last, node, matched);
         matched
     }
@@ -317,7 +291,8 @@ impl SelectorChain {
             if ancestor.as_element().is_none() {
                 break;
             }
-            if let Some(found) = context.chain_match(chain, last, ancestor.node_index()) {
+            let lookup = context.chain_match(chain, last, ancestor.node_index());
+            if let ChainLookup::Known(found) = lookup {
                 matched = found;
                 break;
             }
@@ -338,20 +313,27 @@ impl SelectorChain {
 
     fn matches_at(&self, node: NodeRef<'_>, last: usize, context: &mut MatchContext) -> bool {
         self.parts[last].compound.matches(node, context)
-            && match self.parts[last].combinator {
-                Some(Combinator::AdjacentSibling) => node
-                    .previous_element_sibling()
-                    .is_some_and(|sibling| self.matches_through(sibling, last - 1, context)),
-                Some(Combinator::Child) => node
-                    .parent()
-                    .filter(|parent| parent.as_element().is_some())
-                    .is_some_and(|parent| self.matches_through(parent, last - 1, context)),
-                Some(Combinator::Descendant) => self.matches_ancestor(node, last - 1, context),
-                Some(Combinator::GeneralSibling) => {
-                    context.matches_general_sibling(self, last, node)
-                }
-                None => last == 0,
-            }
+            && self.matches_combinator(node, last, context)
+    }
+
+    fn matches_combinator(
+        &self,
+        node: NodeRef<'_>,
+        last: usize,
+        context: &mut MatchContext,
+    ) -> bool {
+        match self.parts[last].combinator {
+            Some(Combinator::AdjacentSibling) => node
+                .previous_element_sibling()
+                .is_some_and(|sibling| self.matches_through(sibling, last - 1, context)),
+            Some(Combinator::Child) => node
+                .parent()
+                .filter(|parent| parent.as_element().is_some())
+                .is_some_and(|parent| self.matches_through(parent, last - 1, context)),
+            Some(Combinator::Descendant) => self.matches_ancestor(node, last - 1, context),
+            Some(Combinator::GeneralSibling) => context.matches_general_sibling(self, last, node),
+            None => last == 0,
+        }
     }
 
     fn matches_two_part(&self, node: NodeRef<'_>, context: &mut MatchContext) -> bool {
@@ -394,6 +376,14 @@ impl SelectorChain {
 }
 
 impl CompoundSelector {
+    fn is_tag_only(&self) -> bool {
+        self.tag.is_some()
+            && self.ids.is_empty()
+            && self.classes.is_empty()
+            && self.attrs.is_empty()
+            && self.pseudos.is_empty()
+    }
+
     pub(super) fn matches(&self, node: NodeRef<'_>, context: &mut MatchContext) -> bool {
         #[cfg(test)]
         {
@@ -444,39 +434,33 @@ impl PseudoClass {
     fn matches(&self, node: NodeRef<'_>, context: &mut MatchContext) -> bool {
         match self {
             Self::Empty => element_is_empty(node),
-            Self::FirstChild => {
-                node.parent().is_some() && node.previous_element_sibling().is_none()
+            Self::FirstChild | Self::NthChild(NthExpr { step: 0, offset: 1 }) => {
+                Position::Child.is_first(node)
             }
-            Self::FirstOfType => context
-                .position_info(node)
-                .is_some_and(|info| info.type_position == 1),
+            Self::FirstOfType | Self::NthOfType(NthExpr { step: 0, offset: 1 }) => {
+                Position::OfType.is_first(node)
+            }
             Self::Is(selector) | Self::Where(selector) => selector.matches_nested(node, context),
-            Self::LastChild => node.parent().is_some() && node.next_element_sibling().is_none(),
-            Self::LastOfType => context
-                .position_info(node)
-                .is_some_and(|info| info.type_position == info.type_count),
+            Self::LastChild | Self::NthLastChild(NthExpr { step: 0, offset: 1 }) => {
+                Position::LastChild.is_first(node)
+            }
+            Self::LastOfType | Self::NthLastOfType(NthExpr { step: 0, offset: 1 }) => {
+                Position::LastOfType.is_first(node)
+            }
             Self::Not(selector) => !selector.matches_nested(node, context),
             Self::Root => node.is_root_element(),
-            Self::NthChild(expr) => context
-                .position_info(node)
-                .is_some_and(|info| expr.matches(info.child_position)),
-            Self::NthLastChild(expr) => context
-                .position_info(node)
-                .is_some_and(|info| expr.matches(info.child_count - info.child_position + 1)),
-            Self::NthLastOfType(expr) => context
-                .position_info(node)
-                .is_some_and(|info| expr.matches(info.type_count - info.type_position + 1)),
-            Self::NthOfType(expr) => context
-                .position_info(node)
-                .is_some_and(|info| expr.matches(info.type_position)),
-            Self::OnlyChild => {
-                node.parent().is_some()
-                    && node.previous_element_sibling().is_none()
-                    && node.next_element_sibling().is_none()
+            Self::NthChild(expr) => Position::Child.get(node).is_some_and(|n| expr.matches(n)),
+            Self::NthLastChild(expr) => Position::LastChild
+                .get(node)
+                .is_some_and(|n| expr.matches(n)),
+            Self::NthLastOfType(expr) => Position::LastOfType
+                .get(node)
+                .is_some_and(|n| expr.matches(n)),
+            Self::NthOfType(expr) => Position::OfType.get(node).is_some_and(|n| expr.matches(n)),
+            Self::OnlyChild => Position::Child.is_first(node) && Position::LastChild.is_first(node),
+            Self::OnlyOfType => {
+                Position::OfType.is_first(node) && Position::LastOfType.is_first(node)
             }
-            Self::OnlyOfType => context
-                .position_info(node)
-                .is_some_and(|info| info.type_count == 1),
         }
     }
 }

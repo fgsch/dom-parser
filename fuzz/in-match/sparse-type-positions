@@ -1,0 +1,8 @@
+article:nth-of-type(odd):nth-last-of-type(odd), br:nth-child(3n)
+---HTML---
+<main>
+<br><br><br><br><br><br><br><br><article>First</article>
+<br><br><br><br><!-- gap --><br><br><br><br><article>Second</article>
+<br><br><br><br>text<br><br><br><br><article>Third</article>
+<br><br><br><br><br><br><br><br>
+</main>

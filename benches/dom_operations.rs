@@ -3,11 +3,11 @@
 
 //! Criterion benchmarks for parsing, traversal, and selector matching.
 
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use dom_parser::{Document, ElementRef, Selector, parse};
+use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
+use dom_parser::{Document, ElementRef, Selection, Selector, parse};
 use std::fmt::Write as _;
 use std::hint::black_box;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn attribute_lookup(c: &mut Criterion) {
     let mut group = c.benchmark_group("attribute_lookup");
@@ -541,6 +541,103 @@ fn structural_pseudo_class_matching(c: &mut Criterion) {
     group.finish();
 }
 
+fn structural_position_queries(c: &mut Criterion) {
+    let mut group = c.benchmark_group("structural_position_queries");
+    group.sample_size(10);
+    group.warm_up_time(Duration::from_millis(300));
+    group.measurement_time(Duration::from_secs(1));
+
+    for count in [100, 250, 500] {
+        for (kind, html, tag, elements) in [
+            ("child", sibling_document(count), "li", count),
+            (
+                "of-type",
+                mixed_sibling_document(count),
+                "article",
+                count / 2,
+            ),
+        ] {
+            let pristine = parse(&html);
+            let document = pristine.clone();
+            let candidate_selector = Selector::parse(tag).unwrap();
+            let candidates = document.select_with(&candidate_selector);
+            for (direction, prefix) in [("forward", "nth"), ("reverse", "nth-last")] {
+                let first = Selector::parse(&format!("{tag}:{prefix}-{kind}(1)")).unwrap();
+                let odd = Selector::parse(&format!("{tag}:{prefix}-{kind}(odd)")).unwrap();
+                let expected = if direction == "forward" {
+                    candidates.first()
+                } else {
+                    candidates.last()
+                };
+                assert_eq!(document.select_first_with(&first), expected);
+                assert_match_count(&document, &odd, elements.div_ceil(2));
+                let name = format!("{kind}_{direction}");
+                group.bench_function(BenchmarkId::new(format!("first_{name}"), count), |b| {
+                    b.iter_batched_ref(
+                        || pristine.clone(),
+                        |doc| doc.select_first_with(black_box(&first)).is_some(),
+                        BatchSize::PerIteration,
+                    )
+                });
+                group.bench_function(BenchmarkId::new(format!("cold_{name}"), count), |b| {
+                    b.iter_batched_ref(
+                        || pristine.clone(),
+                        |doc| doc.select_with(black_box(&odd)).len(),
+                        BatchSize::PerIteration,
+                    )
+                });
+                let matches = |candidates: &Selection<'_>| {
+                    candidates
+                        .iter()
+                        .filter(|candidate| odd.matches(candidate.node()))
+                        .count()
+                };
+                assert_eq!(matches(&candidates), elements.div_ceil(2));
+                group.bench_function(BenchmarkId::new(format!("standalone_{name}"), count), |b| {
+                    b.iter(|| matches(&candidates))
+                });
+                group.bench_function(
+                    BenchmarkId::new(format!("cold_standalone_{name}"), count),
+                    |b| {
+                        b.iter_custom(|iterations| {
+                            let mut elapsed = Duration::ZERO;
+                            for _ in 0..iterations {
+                                let doc = pristine.clone();
+                                let candidates = doc.select_with(&candidate_selector);
+                                let start = Instant::now();
+                                let found = black_box(matches(&candidates));
+                                elapsed += start.elapsed();
+                                assert_eq!(found, elements.div_ceil(2));
+                            }
+                            elapsed
+                        })
+                    },
+                );
+            }
+        }
+    }
+
+    let first = Selector::parse("article:nth-of-type(1)").unwrap();
+    for suffix in [0, 100, 1_000, 4_000] {
+        let html = format!(
+            "<main>{}<article>target</article>{}</main>",
+            "<span></span>".repeat(8),
+            "<article></article>".repeat(suffix),
+        );
+        let pristine = parse(&html);
+        let check = pristine.clone();
+        assert_eq!(check.select_first_with(&first), Some(first_article(&check)));
+        group.bench_function(BenchmarkId::new("first_of_type_suffix", suffix), |b| {
+            b.iter_batched_ref(
+                || pristine.clone(),
+                |doc| doc.select_first_with(black_box(&first)).is_some(),
+                BatchSize::PerIteration,
+            )
+        });
+    }
+    group.finish();
+}
+
 fn document_with_elements(element_count: usize, attr_count: usize, include_target: bool) -> String {
     let mut html = String::from("<main>");
     for element in 0..element_count {
@@ -675,6 +772,7 @@ criterion_group!(
     malformed_html_parsing,
     text_heavy_selection,
     structural_pseudo_class_matching,
+    structural_position_queries,
     selector_chain_matching,
     selector_list_cache_scaling,
     descendant_chain_scaling,

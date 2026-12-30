@@ -32,14 +32,18 @@ fn fuzz_one(data: &[u8]) {
             selection.iter().collect::<StableSet<_>>().len()
         );
 
-        let all = document
-            .select("*")
-            .expect("universal selector should parse");
+        let universal = Selector::parse("*").expect("universal selector should parse");
+        let all = document.select_with(&universal);
         if all.len() <= MAX_STANDALONE_ELEMENTS {
-            let standalone = all
-                .iter()
-                .filter(|element| selector.matches(element.node()));
-            assert!(selection.iter().eq(standalone));
+            // Pair by document order: handles from different trees are never equal.
+            let cold = document.clone();
+            let candidates = cold.select_with(&universal);
+            assert_eq!(candidates.len(), all.len());
+            let pairs = (&all).into_iter().zip(candidates);
+            let standalone = pairs.rev().filter_map(|(original, candidate)| {
+                selector.matches(candidate.node()).then_some(original)
+            });
+            assert!(standalone.eq((&selection).into_iter().rev()));
 
             if let Some(scope) = all.get(all.len() / 2) {
                 let root = scope.node();

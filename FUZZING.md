@@ -100,7 +100,9 @@ When the separator is absent, the input is split in half. The harness consumes
 at most 1 KiB of selector and 4 KiB of HTML. Besides crash detection, it checks
 selection/first-match consistency and duplicate results. For documents with
 at most 256 elements, it compares document and subtree queries with
-`Selector::matches`, including the subtree root when it matches.
+`Selector::matches`, including the subtree root when it matches. The standalone
+checks visit a fresh clone in reverse document order so they start with empty
+sibling-position caches and populate them in a different order.
 
 ### `selector_parse`
 

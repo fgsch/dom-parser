@@ -156,7 +156,86 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
     let articles = sibling_document.select("article").unwrap();
     let deep_articles = deep_siblings.select("article").unwrap();
     let divs = deep_document.select("div").unwrap();
+    let retry_document = parse(&format!(
+        "<main><h2></h2><article><div>{}</div></article></main>",
+        "<span></span>".repeat(1_000),
+    ));
+    let spans = retry_document.select("span").unwrap();
+    let article = retry_document.select_first("article").unwrap().unwrap();
+    for query in [":is(h2 ~ article)", ":not(aside ~ article)"] {
+        let selector = Selector::parse(query).unwrap();
+        AllocationStats::begin();
+        let matched = article.select_first_with(&selector);
+        let stats = AllocationStats::finish();
+        println!("scoped first {query}: {stats:?}");
+        assert_eq!(matched, Some(article), "{query}");
+        assert_eq!(stats.allocated_bytes, 0, "{query}: {stats:?}");
+    }
+
+    let scoped = parse("<main><h2></h2><article><span></span></article></main>");
+    let span = scoped.select_first("span").unwrap().unwrap();
+    for query in [
+        ":is(aside ~ article, nav ~ article, h2 ~ article) > span",
+        ":is(:is(aside ~ article) > span), :where(:is(h2 + article) > span)",
+    ] {
+        let branches = Selector::parse(query).unwrap();
+        AllocationStats::begin();
+        let matched = span.select_first_with(&branches);
+        let stats = AllocationStats::finish();
+        println!("scoped nested sibling branches {query}: {stats:?}");
+        assert_eq!(matched, Some(span), "{query}");
+        assert_eq!(stats.allocated_bytes, 0, "{query}: {stats:?}");
+    }
+
+    for (group, query) in [
+        (
+            "<h2></h2><article></article><span></span>",
+            ":not(h2 ~ article) + span",
+        ),
+        (
+            "<h2></h2><article><span></span></article>",
+            ":not(h2 ~ article) > span",
+        ),
+        (
+            "<h2></h2><article><span></span><i></i></article>",
+            ":not(h2 ~ article) > span, :first-child > i",
+        ),
+        (
+            "<div><h2></h2><article><h2></h2><article><span></span></article>\
+             <span></span></article></div>",
+            ":not(h2 ~ article) > span",
+        ),
+        (
+            "<h2></h2><article><span></span><i></i></article>",
+            ":not(h2 + article) > span, :not(h2 ~ article) > i",
+        ),
+        (
+            "<section><header></header><article><span><b></b><b></b></span>\
+             <span><b></b></span></article></section>",
+            ":is(.missing ~ article) > *",
+        ),
+        (
+            "<section><header></header><article><span><b></b></span>\
+             <span><b></b></span></article></section>",
+            ":is(.missing ~ article) b",
+        ),
+    ] {
+        let selector = Selector::parse(query).unwrap();
+        let groups = |count| parse(&format!("<main>{}</main>", group.repeat(count)));
+        let small = measure(&groups(250), &selector, 0);
+        let large = measure(&groups(1_000), &selector, 0);
+        println!("250 independent {query}: {small:?}");
+        println!("1000 independent {query}: {large:?}");
+        assert_eq!(small.allocated_bytes, large.allocated_bytes, "{query}");
+        assert_bounded_overhead(query, simple_miss, large, 0);
+    }
+
     for (candidates, query, expected) in [
+        (
+            &spans,
+            ":is(:empty > article) span, :where(:last-child > article) span",
+            1_000,
+        ),
         (&articles, ":root article", 1_000),
         (&articles, ":is(:root article)", 1_000),
         (&articles, ":where(:root article)", 1_000),
@@ -170,6 +249,14 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
             ":is(div > section > article) ~ article",
             999,
         ),
+        // The div misses before the nested sibling search reaches the article.
+        (&spans, ":is(h2 ~ article) span", 1_000),
+        (
+            &spans,
+            ":where(aside ~ article, nav ~ article, h2 ~ article) span",
+            1_000,
+        ),
+        (&spans, ":is(aside ~ article) span", 0),
         (&divs, ":is(body div)", 256),
         (&divs, ":where(body div)", 256),
         (&divs, ":not(section div)", 256),
@@ -222,7 +309,67 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
         assert_bounded_overhead(query, simple_miss, stats, 0);
     }
 
+    let small_positions = small_sibling_document.clone();
+    let positions = sibling_document.clone();
+    let standalone = sibling_document.clone();
+    let candidates = standalone.select("article").unwrap();
+    for query in [
+        "article:nth-child(odd)",
+        "article:nth-last-child(odd)",
+        "article:nth-of-type(odd)",
+        "article:nth-last-of-type(odd)",
+    ] {
+        let selector = Selector::parse(query).unwrap();
+        let small = measure(&small_positions, &selector, 125);
+        let large = measure(&positions, &selector, 500);
+        println!("250 {query}: {small:?}");
+        println!("1000 {query}: {large:?}");
+        assert_bounded_growth(query, 4, small, large);
+
+        AllocationStats::begin();
+        let matched = candidates
+            .iter()
+            .filter(|candidate| selector.matches(candidate.node()))
+            .count();
+        let stats = AllocationStats::finish();
+        println!("standalone positions {query}: {stats:?}");
+        assert_eq!(matched, 500, "{query}");
+        assert_bounded_overhead(query, simple_miss, stats, 1);
+    }
+
+    let distinct_types = |count| {
+        let mut html = String::from("<main>");
+        for i in 0..count {
+            write!(html, "<x-{i}></x-{i}>").unwrap();
+        }
+        html.push_str("</main>");
+        parse(&html)
+    };
+    let small_distinct = distinct_types(250);
+    let large_distinct = distinct_types(1_000);
+    for query in [":nth-of-type(even)", ":nth-last-of-type(even)"] {
+        let selector = Selector::parse(query).unwrap();
+        let small = measure(&small_distinct, &selector, 0);
+        let large = measure(&large_distinct, &selector, 0);
+        println!("250 distinct {query}: {small:?}");
+        println!("1000 distinct {query}: {large:?}");
+        assert_bounded_growth(query, 4, small, large);
+    }
+
+    let first = nested_document.select_first("article").unwrap().unwrap();
+    for query in ["article:nth-child(1)", "article:nth-of-type(1)"] {
+        let selector = Selector::parse(query).unwrap();
+        AllocationStats::begin();
+        let matched = first.select_first_with(&selector);
+        let stats = AllocationStats::finish();
+        println!("first positions {query}: {stats:?}");
+        assert_eq!(matched, Some(first), "{query}");
+        assert_eq!(stats.allocated_bytes, 0, "{query}");
+    }
+
     assert_bounded_growth("descendant", 4, small_descendant, two_descendant);
+    assert_bounded_overhead("general sibling", simple, two_sibling, 1);
+    assert_bounded_overhead("general sibling miss", simple_miss, two_sibling_miss, 1);
     for selector in ["section div", ":is(section div) div"] {
         let small = measure_selector(&small_deep_document, selector, 0);
         let large = measure_selector(&deep_document, selector, 0);
