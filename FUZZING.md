@@ -63,8 +63,10 @@ The first byte selects a fragment context from `body`, `tbody`, `select`,
 `template`, and `noscript` using the byte value modulo five. In the second byte,
 bit 0 enables retention of up to eight parse errors and bit 1 enables scripting
 for fragment parsing. Full-document parsing uses the default options. The
-remaining bytes are HTML, capped at 4 KiB. The harness checks traversal,
-identity, parent/child, template, and selection invariants for both parses.
+remaining bytes are HTML, capped at 4 KiB. For both parses, the harness checks
+the error limit and truncation flag, node identity, and parent/child links.
+It compares `*` matches with element descendants in document order, including
+separate walks of template contents.
 
 For readable prefixes, `A` through `E` select the five contexts in order
 and `0` through `3` set the two flags. For example, `B1<tr><td>cell` parses
@@ -89,8 +91,9 @@ main > article.featured
 
 When the separator is absent, the input is split in half. The harness consumes
 at most 1 KiB of selector and 4 KiB of HTML. Besides crash detection, it checks
-selection/first-match consistency, duplicate results, and bounded differential
-matching against `Selector::matches`.
+selection/first-match consistency and duplicate results. For documents with
+at most 256 elements, it compares document and subtree queries with
+`Selector::matches`, including the subtree root when it matches.
 
 ### `selector_parse`
 

@@ -3,7 +3,9 @@
 
 mod stable_set;
 
-use dom_parser::{Document, NodeRef, ParseOpts, parse, parse_fragment_with_options};
+use dom_parser::{
+    Document, NodeRef, ParseOpts, Selector, parse, parse_fragment_with_options, parse_with_options,
+};
 use stable_set::StableSet;
 
 const MAX_HTML_SIZE: usize = 4 * 1024;
@@ -21,51 +23,64 @@ fn fuzz_one(data: &[u8]) {
     let html = &data[data.len().min(2)..data.len().min(2 + MAX_HTML_SIZE)];
     let html = String::from_utf8_lossy(html);
 
-    exercise_document(&parse(&html));
+    exercise_document(&parse(&html), 0, |max_parse_errors| {
+        parse_with_options(
+            &html,
+            ParseOpts {
+                max_parse_errors,
+                ..ParseOpts::default()
+            },
+        )
+    });
 
-    let mut options = ParseOpts {
-        max_parse_errors: usize::from(flags & 1) * 8,
-        ..ParseOpts::default()
+    let fragment = |max_parse_errors| {
+        let mut options = ParseOpts {
+            max_parse_errors,
+            ..ParseOpts::default()
+        };
+        options.tree_builder.scripting_enabled = flags & 2 != 0;
+        parse_fragment_with_options(&html, context, options)
     };
-    options.tree_builder.scripting_enabled = flags & 2 != 0;
-    exercise_document(&parse_fragment_with_options(&html, context, options));
+    let limit = usize::from(flags & 1) * 8;
+    exercise_document(&fragment(limit), limit, fragment);
 }
 
-fn exercise_document(document: &Document) {
+fn exercise_document(document: &Document, limit: usize, reparse: impl FnOnce(usize) -> Document) {
+    let retained = document.parse_errors().len();
+    assert!(retained <= limit);
+    // A full buffer alone does not tell us whether the parser dropped an error.
+    let truncated = retained == limit && reparse(limit + 1).parse_errors().len() > limit;
+    assert_eq!(document.parse_errors_truncated(), truncated);
+
+    let universal = Selector::parse("*").expect("universal selector should parse");
     let mut roots = vec![document.root()];
     #[expect(
         clippy::mutable_key_type,
         reason = "NodeRef equality and hashing depend only on document and node identity"
     )]
-    let mut visited_roots = StableSet::default();
+    let mut visited = StableSet::default();
 
     while let Some(root) = roots.pop() {
-        assert!(visited_roots.insert(root));
-        let descendants = root.descendants().collect::<Vec<_>>();
-        assert_eq!(
-            descendants.len(),
-            descendants.iter().copied().collect::<StableSet<_>>().len()
-        );
-
-        for node in descendants {
+        assert!(visited.insert(root));
+        let all = root.select_with(&universal);
+        assert_eq!(root.select_first_with(&universal), all.first());
+        let mut elements = all.iter();
+        for node in root.descendants() {
+            assert!(visited.insert(node));
             if let Some(parent) = node.parent() {
                 assert!(parent.children().any(|child| child == node));
             }
-            if let Some(contents) = node
-                .as_element()
-                .and_then(|element| element.template_contents())
-            {
-                roots.push(contents);
+            if let Some(element) = node.as_element() {
+                assert_eq!(elements.next(), Some(element));
+                if let Some(contents) = element.template_contents() {
+                    roots.push(contents);
+                }
             }
             exercise_node(node);
         }
+        assert!(elements.next().is_none());
         exercise_node(root);
     }
-
-    let all = document
-        .select("*")
-        .expect("universal selector should parse");
-    assert_eq!(document.select_first("*").unwrap(), all.first());
 }
 
 fn exercise_node(node: NodeRef<'_>) {
