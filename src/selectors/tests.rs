@@ -775,8 +775,7 @@ fn root_pseudo_matches_document_root_only() {
 fn root_pseudo_matches_fragment_top_element() {
     let fragment = parse_fragment("<tr><td>One</td><td>Two</td></tr>", "tbody");
 
-    // html5ever parses fragments inside the context element's ancestor chain,
-    // so the document root element is still `<html>`.
+    // Fragment parsing creates a synthetic <html> root.
     let root = fragment.select(":root").unwrap();
     assert_eq!(root.len(), 1);
     assert_eq!(root.first().unwrap().tag_name(), "html");
@@ -1310,6 +1309,64 @@ fn cached_general_siblings_are_scoped_by_parent_and_support_structural_left_side
 }
 
 #[test]
+fn descendant_searches_distinguish_shared_ancestors_from_branch_matches() {
+    let open = "<div>".repeat(12);
+    let close = "</div>".repeat(12);
+    let document = parse(&format!(
+        "<main>{open}<p id='before'></p>\
+         <section><p id='direct'></p>{open}\
+         <p id='deep'></p><aside><p id='nested'></p></aside>\
+         {close}</section><p id='after'></p>{close}</main>"
+    ));
+    let scope = document.select_first("main > div").unwrap().unwrap();
+    let ids = |selector: &str| {
+        scope
+            .select(selector)
+            .unwrap()
+            .iter()
+            .map(|element| element.attr("id").unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    // A miss above the section must not hide it, and a hit inside the
+    // section must not leak to the following sibling.
+    assert_eq!(ids("section p"), ["direct", "deep", "nested"]);
+    assert_eq!(ids("section div p"), ["deep", "nested"]);
+    assert_eq!(ids(":is(section div) p"), ["deep", "nested"]);
+    assert_eq!(ids("section > div p"), ["deep", "nested"]);
+    assert_eq!(ids("section div > p"), ["deep"]);
+    assert_eq!(
+        ids("main > div p"),
+        ["before", "direct", "deep", "nested", "after"]
+    );
+
+    let selector = Selector::parse(":is(section div) p").unwrap();
+    let paragraphs = scope.select("p").unwrap();
+    let standalone = paragraphs.iter().filter(|p| selector.matches(p.node()));
+    assert!(scope.select_with(&selector).iter().eq(standalone));
+}
+
+#[test]
+fn nested_descendant_misses_bound_repeated_work_on_shallow_trees() {
+    // Each individual walk fits in the short-scan budget. Giving nested
+    // selectors fresh budgets would revisit the same ancestors repeatedly.
+    let document = parse("<div><div><div><div><div><div><p></p>");
+    let target = document.select_first("p").unwrap().unwrap();
+    let selector = Selector::parse(":is(:is(:is(section div) div) div) p").unwrap();
+    let mut context = MatchContext::default();
+    assert!(!selector.matches_with_context(target.node(), &mut context));
+
+    // Allow for both sides of each combinator and the initial uncached scans.
+    let combinators = 4;
+    let limit = 3 * combinators * target.ancestors().count();
+    assert!(
+        context.compound_checks <= limit,
+        "{} compound checks exceeded the bound of {limit}",
+        context.compound_checks
+    );
+}
+
+#[test]
 fn failing_descendant_chains_have_bounded_matching_time() {
     let depth = 100;
     let html = "<div>".repeat(depth) + &"</div>".repeat(depth);
@@ -1360,14 +1417,19 @@ fn selector_chain_matching_backtracks_across_candidates() {
             "#,
     );
 
-    assert_eq!(
-        document
-            .select("section.target p#descendant")
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(document.select("h2.target ~ p#sibling").unwrap().len(), 1);
+    for (query, id) in [
+        ("section.target p#descendant", "#descendant"),
+        ("h2.target ~ p#sibling", "#sibling"),
+        (":is(main section.target) p", "#descendant"),
+        (":is(main h2.target) ~ p", "#sibling"),
+    ] {
+        let selector = Selector::parse(query).unwrap();
+        let target = document.select_first(id).unwrap().unwrap();
+        let matches = document.select_with(&selector);
+        assert_eq!(matches.len(), 1, "{query}");
+        assert_eq!(matches.first(), Some(target), "{query}");
+        assert!(selector.matches(target.node()), "{query}");
+    }
 }
 
 #[test]

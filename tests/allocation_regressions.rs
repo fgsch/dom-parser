@@ -103,11 +103,21 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
     let sibling_document = parse(&sibling_document(1_000));
     let multi_sibling_document = parse(&multi_sibling_document(1_000));
     let nested_document = parse(&nested_document(1_000));
+    let small_deep_document = parse(&"<div>".repeat(64));
+    let deep_document = parse(&"<div>".repeat(256));
+    let mut html = "<div>".repeat(8);
+    html.push_str("<section>");
+    push_articles(&mut html, 1_000);
+    html.push_str("</section>");
+    let deep_siblings = parse(&html);
 
     let small_descendant = measure_selector(&small_sibling_document, "main article", 250);
     let small_sibling = measure_selector(&small_sibling_document, "h2 ~ article", 250);
     let small_sibling_miss = measure_selector(&small_sibling_document, "h3 ~ article", 0);
+    let simple = measure_selector(&sibling_document, "article", 1_000);
+    let simple_miss = measure_selector(&sibling_document, "aside", 0);
     let two_descendant = measure_selector(&sibling_document, "main article", 1_000);
+    let two_descendant_miss = measure_selector(&sibling_document, "section article", 0);
     let three_descendant = measure_selector(&sibling_document, "body main article", 1_000);
     let two_sibling = measure_selector(&sibling_document, "h2 ~ article", 1_000);
     let three_sibling = measure_selector(&sibling_document, "main h2 ~ article", 1_000);
@@ -123,7 +133,13 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
     );
 
     for (name, stats) in [
+        ("single compound", simple),
+        ("single compound miss", simple_miss),
+        ("small descendant", small_descendant),
+        ("small sibling", small_sibling),
+        ("small sibling miss", small_sibling_miss),
         ("two-part descendant", two_descendant),
+        ("two-part descendant miss", two_descendant_miss),
         ("three-part descendant", three_descendant),
         ("two-part sibling", two_sibling),
         ("three-part sibling", three_sibling),
@@ -137,7 +153,83 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
         println!("{name:27} {stats:?}");
     }
 
+    let articles = sibling_document.select("article").unwrap();
+    let deep_articles = deep_siblings.select("article").unwrap();
+    let divs = deep_document.select("div").unwrap();
+    for (candidates, query, expected) in [
+        (&articles, ":root article", 1_000),
+        (&articles, ":is(:root article)", 1_000),
+        (&articles, ":where(:root article)", 1_000),
+        (&articles, ":not(:root article)", 0),
+        // Complex prefixes that match the first parent or sibling.
+        (&deep_articles, ":is(body section) article", 1_000),
+        (&deep_articles, ":is(body article) ~ article", 999),
+        (&deep_articles, ":is(div > div > section) article", 1_000),
+        (
+            &deep_articles,
+            ":is(div > section > article) ~ article",
+            999,
+        ),
+        (&divs, ":is(body div)", 256),
+        (&divs, ":where(body div)", 256),
+        (&divs, ":not(section div)", 256),
+        (&divs, ":is(:where(:not(section div)))", 256),
+        (&divs, ":is(body div) > div", 255),
+        // Returning from the first branch must restore one-shot matching.
+        (&divs, ":is(section div, body div)", 256),
+    ] {
+        let selector = Selector::parse(query).unwrap();
+        AllocationStats::begin();
+        let matches = candidates
+            .iter()
+            .filter(|element| selector.matches(element.node()))
+            .count();
+        let stats = AllocationStats::finish();
+        println!("standalone {query}: {stats:?}");
+        assert_eq!(matches, expected, "{query}");
+        assert_eq!(stats.allocated_bytes, 0, "standalone {query}: {stats:?}");
+    }
+
+    for query in [
+        ":root article",
+        "html:first-child article",
+        ":is(:root) article",
+        ":is(html body) article",
+        ":where(html) article",
+        ":not(main) article",
+        "nav article, header article, footer article, main article",
+    ] {
+        let selector = Selector::parse(query).unwrap();
+        let stats = measure(&sibling_document, &selector, 1_000);
+        println!("select {query}: {stats:?}");
+        assert_bounded_overhead(query, simple, stats, 0);
+
+        AllocationStats::begin();
+        let all_match = articles
+            .iter()
+            .all(|article| article.select_first_with(&selector) == Some(article));
+        let stats = AllocationStats::finish();
+        println!("scoped first {query}: {stats:?}");
+        assert!(all_match, "{query}");
+        assert_eq!(stats.allocated_bytes, 0, "scoped {query}: {stats:?}");
+    }
+    for query in [
+        ":empty article",
+        "nav article, header article, footer article",
+    ] {
+        let stats = measure_selector(&sibling_document, query, 0);
+        println!("select {query}: {stats:?}");
+        assert_bounded_overhead(query, simple_miss, stats, 0);
+    }
+
     assert_bounded_growth("descendant", 4, small_descendant, two_descendant);
+    for selector in ["section div", ":is(section div) div"] {
+        let small = measure_selector(&small_deep_document, selector, 0);
+        let large = measure_selector(&deep_document, selector, 0);
+        println!("depth 64 {selector}: {small:?}");
+        println!("depth 256 {selector}: {large:?}");
+        assert_bounded_growth(selector, 4, small, large);
+    }
     assert_bounded_growth("general sibling", 4, small_sibling, two_sibling);
     assert_bounded_growth(
         "missing general sibling",
@@ -146,6 +238,13 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
         two_sibling_miss,
     );
 
+    assert_bounded_overhead("nearby descendant", simple, two_descendant, 0);
+    assert_bounded_overhead(
+        "shallow descendant miss",
+        simple_miss,
+        two_descendant_miss,
+        0,
+    );
     assert_bounded_overhead("three-part descendant", two_descendant, three_descendant, 8);
     assert_bounded_overhead("three-part sibling", two_sibling, three_sibling, 4);
     assert_bounded_overhead(

@@ -218,6 +218,7 @@ fn selector_chain_matching(c: &mut Criterion) {
     let selectors = [
         ("single_compound_missing", ".missing"),
         ("rightmost_missing", "main .missing"),
+        ("ancestor_missing", "section article"),
         ("sparse_descendant", "main .target"),
         ("all_descendants", "main article"),
         ("child", "main > article"),
@@ -241,7 +242,7 @@ fn selector_chain_matching(c: &mut Criterion) {
 
         for (name, selector) in &selectors {
             let expected = match *name {
-                "single_compound_missing" | "rightmost_missing" => 0,
+                "single_compound_missing" | "rightmost_missing" | "ancestor_missing" => 0,
                 "sparse_descendant" => 1,
                 "adjacent_sibling" => element_count - 1,
                 _ => element_count,
@@ -324,30 +325,46 @@ fn selector_list_cache_scaling(c: &mut Criterion) {
     group.finish();
 }
 
-fn failing_descendant_chain_scaling(c: &mut Criterion) {
-    let mut group = c.benchmark_group("failing_descendant_chain_scaling");
+fn descendant_chain_scaling(c: &mut Criterion) {
+    let mut group = c.benchmark_group("descendant_chain_scaling");
     group.sample_size(10);
     group.warm_up_time(Duration::from_millis(300));
     group.measurement_time(Duration::from_secs(1));
 
-    let selector =
-        Selector::parse(&format!(".never {}", "* ".repeat(29))).expect("selector should parse");
+    let long_chain = format!(".never {}", "* ".repeat(29));
+    let nested_chain = format!("{}section div{}", ":is(".repeat(8), ") div".repeat(8));
+    let selectors = [
+        ("two_part_hit", "body div"),
+        ("two_part_miss", "section div"),
+        ("nested_miss", ":is(section div) div"),
+        ("multi_level_miss", nested_chain.as_str()),
+        ("long_miss", long_chain.as_str()),
+    ]
+    .map(|(name, selector)| {
+        (
+            name,
+            Selector::parse(selector).expect("selector should parse"),
+        )
+    });
 
     for depth in [50, 100, 200] {
         let document = parse(&deeply_nested_document(depth));
-        assert!(document.select_with(&selector).is_empty());
         group.throughput(criterion::Throughput::Elements(depth as u64));
 
-        group.bench_with_input(
-            BenchmarkId::from_parameter(depth),
-            &document,
-            |bench, document| {
-                bench.iter(|| {
-                    let selection = document.select_with(black_box(&selector));
-                    black_box(selection.len())
-                });
-            },
-        );
+        for (name, selector) in &selectors {
+            let expected = if *name == "two_part_hit" { depth } else { 0 };
+            assert_match_count(&document, selector, expected);
+            group.bench_with_input(
+                BenchmarkId::new(*name, depth),
+                &document,
+                |bench, document| {
+                    bench.iter(|| {
+                        let selection = document.select_with(black_box(selector));
+                        black_box(selection.len())
+                    });
+                },
+            );
+        }
     }
 
     group.finish();
@@ -660,7 +677,7 @@ criterion_group!(
     structural_pseudo_class_matching,
     selector_chain_matching,
     selector_list_cache_scaling,
-    failing_descendant_chain_scaling,
+    descendant_chain_scaling,
     general_sibling_chain_hit_scaling,
     general_sibling_chain_miss_scaling
 );
