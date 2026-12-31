@@ -540,6 +540,60 @@ fn scoped_selection_can_match_the_starting_element() {
 }
 
 #[test]
+fn selection_resumes_outer_siblings_without_crossing_the_scope() {
+    let document = parse(
+        "<main><article>t<div><span>A</span><i>B</i></div><!--gap-->\
+         <section><div><em>C</em></div></section><section><b>D</b> </section>\
+         </article><aside>E</aside></main><footer>outside</footer>",
+    );
+    for scope in ["main", "article", "div", "section", "span"] {
+        let root = document.select_first(scope).unwrap().unwrap();
+        for query in [
+            "*",
+            "b, i, em, span, aside",
+            "footer",
+            "article em",
+            "main > aside",
+            "span ~ i",
+        ] {
+            let selector = Selector::parse(query).unwrap();
+            let expected = std::iter::once(root)
+                .chain(root.node().descendants().filter_map(NodeRef::as_element))
+                .filter(|item| selector.matches(item.node()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                root.select_with(&selector).iter().collect::<Vec<_>>(),
+                expected,
+                "{scope}: {query}"
+            );
+            assert_eq!(
+                root.select_first_with(&selector),
+                expected.first().copied(),
+                "{scope}: {query}"
+            );
+        }
+    }
+}
+
+#[test]
+fn selection_visits_deep_pending_siblings_in_document_order() {
+    let mut html = String::from("<main>");
+    html.push_str(&"<div><article>".repeat(256));
+    for i in 0..256 {
+        html.push_str(&format!("</article> <!--tail--><b>{i}</b></div>"));
+    }
+    html.push_str("</main><b>outside</b>");
+    let document = parse(&html);
+    let main = document.select_first("main").unwrap().unwrap();
+    assert_eq!(
+        main.select("b").unwrap().texts().collect::<Vec<_>>(),
+        (0..256).map(|i| i.to_string()).collect::<Vec<_>>()
+    );
+    assert_eq!(main.select_first("b").unwrap().unwrap().text(), "0");
+    assert_eq!(document.select("b").unwrap().len(), 257);
+}
+
+#[test]
 fn selection_accepts_preparsed_selectors() {
     let document = parse("<main><article>First</article><article>Second</article></main>");
     let selector = Selector::parse("article").unwrap();
