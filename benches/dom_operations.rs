@@ -218,6 +218,7 @@ fn selector_chain_matching(c: &mut Criterion) {
     let selectors = [
         ("single_compound_missing", ".missing"),
         ("rightmost_missing", "main .missing"),
+        ("rightmost_tag_missing", "main > section"),
         ("ancestor_missing", "section article"),
         ("sparse_descendant", "main .target"),
         ("all_descendants", "main article"),
@@ -242,7 +243,10 @@ fn selector_chain_matching(c: &mut Criterion) {
 
         for (name, selector) in &selectors {
             let expected = match *name {
-                "single_compound_missing" | "rightmost_missing" | "ancestor_missing" => 0,
+                "single_compound_missing"
+                | "rightmost_missing"
+                | "rightmost_tag_missing"
+                | "ancestor_missing" => 0,
                 "sparse_descendant" => 1,
                 "adjacent_sibling" => element_count - 1,
                 _ => element_count,
