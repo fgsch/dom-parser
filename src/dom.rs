@@ -565,8 +565,47 @@ impl<'a> NodeRef<'a> {
         Descendants::new(self.document, self.node().first_child)
     }
 
-    fn element_descendants(self) -> ElementDescendants<'a> {
-        ElementDescendants::new(self.document, self.node().first_child)
+    fn matching_descendants<'s>(
+        self,
+        selector: &'s Selector,
+        context: &'s mut MatchContext,
+    ) -> impl Iterator<Item = ElementRef<'a>> + 's
+    where
+        'a: 's,
+    {
+        // When a sibling list ends, resume at the first ancestor that might
+        // have a sibling. Stop at the scope root without following its sibling.
+        let mut resume = self.id;
+        let mut next = self.node().first_child;
+        std::iter::from_fn(move || {
+            loop {
+                let Some(id) = next else {
+                    if resume == self.id {
+                        return None;
+                    }
+                    let finished = self.document.tree.node(resume);
+                    next = finished.next_sibling;
+                    resume = finished.parent.expect("descendant has a parent");
+                    continue;
+                };
+                let node = self.document.tree.node(id);
+                if let Some(child) = node.first_child {
+                    // Skip chains of last children on the way back up.
+                    if node.next_sibling.is_some() {
+                        resume = id;
+                    }
+                    next = Some(child);
+                } else {
+                    next = node.next_sibling;
+                }
+                if matches!(node.data, NodeData::Element(_)) {
+                    let candidate = self.wrap(id);
+                    if selector.matches_with_context(candidate, context) {
+                        return Some(ElementRef { node: candidate });
+                    }
+                }
+            }
+        })
     }
 
     /// Return ancestor nodes, starting with this node's parent.
@@ -667,10 +706,7 @@ impl<'a> NodeRef<'a> {
             matches.push(element);
         }
 
-        matches.extend(
-            self.element_descendants()
-                .filter(|element| selector.matches_with_context(element.node(), &mut context)),
-        );
+        matches.extend(self.matching_descendants(selector, &mut context));
 
         Selection { elements: matches }
     }
@@ -729,8 +765,7 @@ impl<'a> NodeRef<'a> {
             return Some(element);
         }
 
-        self.element_descendants()
-            .find(|element| selector.matches_with_context(element.node(), &mut context))
+        self.matching_descendants(selector, &mut context).next()
     }
 
     fn node(self) -> &'a Node {
@@ -899,47 +934,6 @@ impl<'a> Iterator for Descendants<'a> {
             document: self.document,
             id,
         })
-    }
-}
-
-struct ElementDescendants<'a> {
-    document: &'a Document,
-    stack: Vec<NodeId>,
-}
-
-impl<'a> ElementDescendants<'a> {
-    fn new(document: &'a Document, first_child: Option<NodeId>) -> Self {
-        Self {
-            document,
-            stack: first_child.into_iter().collect(),
-        }
-    }
-}
-
-impl<'a> Iterator for ElementDescendants<'a> {
-    type Item = ElementRef<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        while let Some(id) = self.stack.pop() {
-            let node = self.document.tree.node(id);
-
-            if let Some(sibling) = node.next_sibling {
-                self.stack.push(sibling);
-            }
-            if let Some(child) = node.first_child {
-                self.stack.push(child);
-            }
-
-            if matches!(node.data, NodeData::Element(_)) {
-                return Some(ElementRef {
-                    node: NodeRef {
-                        document: self.document,
-                        id,
-                    },
-                });
-            }
-        }
-        None
     }
 }
 

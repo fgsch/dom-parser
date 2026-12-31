@@ -153,6 +153,29 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
         println!("{name:27} {stats:?}");
     }
 
+    // Simple misses and first matches need neither result storage nor a
+    // matcher cache. Pending siblings must not allocate a traversal stack.
+    let pending = parse(&format!(
+        "<main>{}{}</main>",
+        "<div>".repeat(256),
+        "<span></span></div>".repeat(256)
+    ));
+    let miss = Selector::parse("aside").unwrap();
+    for document in [&pending, &deep_document, &sibling_document] {
+        assert_eq!(measure(document, &miss, 0).allocated_bytes, 0);
+        AllocationStats::begin();
+        let missing = black_box(document).select_first_with(black_box(&miss));
+        let stats = AllocationStats::finish();
+        assert!(missing.is_none());
+        assert_eq!(stats.allocated_bytes, 0);
+    }
+    let first = Selector::parse("span").unwrap();
+    AllocationStats::begin();
+    let matched = black_box(&pending).select_first_with(black_box(&first));
+    let stats = AllocationStats::finish();
+    assert_eq!(matched.unwrap().tag_name(), "span");
+    assert_eq!(stats.allocated_bytes, 0);
+
     let articles = sibling_document.select("article").unwrap();
     let deep_articles = deep_siblings.select("article").unwrap();
     let divs = deep_document.select("div").unwrap();
