@@ -384,6 +384,7 @@ impl CompoundSelector {
             && self.pseudos.is_empty()
     }
 
+    #[inline]
     pub(super) fn matches(&self, node: NodeRef<'_>, context: &mut MatchContext) -> bool {
         #[cfg(test)]
         {
@@ -400,6 +401,13 @@ impl CompoundSelector {
         {
             return false;
         }
+        self.matches_after_tag(element, context)
+    }
+
+    // Keep tag rejection inline without duplicating the rest of the matcher at each call site.
+    #[inline(never)]
+    fn matches_after_tag(&self, element: ElementRef<'_>, context: &mut MatchContext) -> bool {
+        let node = element.node();
         if !self.ids.is_empty() || !self.classes.is_empty() {
             let quirks_mode = node.quirks_mode() == QuirksMode::Quirks;
             if self
