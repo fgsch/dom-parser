@@ -25,6 +25,8 @@ jobs:
           workspaces: fuzz
           # cargo-afl installs a toolchain-specific runtime outside Cargo's bin directory.
           cache-bin: false
+          # cargo-afl uses target-cpu=native, but runners can have different CPUs.
+          cache-targets: false
       - run: cargo install --locked cargo-afl --version 0.18.2
       - name: Report crashes directly to AFL++ instead of the system crash handler
         run: sudo sysctl -w kernel.core_pattern=core
