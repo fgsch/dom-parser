@@ -64,6 +64,24 @@ make check
 Run `make help` to list all targets. Coverage requires `cargo-llvm-cov`.
 For AFL setup and fuzzing commands, see [FUZZING.md](FUZZING.md).
 
+For offline page benchmarks, run `cargo bench --locked --bench representative`.
+The archive, release history and guide fixtures measure individual selectors,
+query batches, scoped queries, structural matches, and parsing with and without
+field extraction.
+
+To compare revisions, use the same toolchain but separate Cargo target
+directories so each checkout builds its own binary. Share only Criterion's
+results. For revisions predating the suite, copy `benches/representative.rs`
+and its `[[bench]]` entry into a temporary checkout first.
+
+```sh
+export CRITERION_HOME="$(mktemp -d)"
+# In the reference checkout:
+cargo bench --locked --bench representative -- --save-baseline reference
+# In the candidate checkout, in the same shell:
+cargo bench --locked --bench representative -- --baseline reference
+```
+
 ## Acknowledgments
 
 The API shape is inspired by [`kuchikiki`](https://github.com/brave/kuchikiki),

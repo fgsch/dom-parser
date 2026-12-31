@@ -22,6 +22,10 @@ criterion = "0.8.2"
 name = "dom_operations"
 harness = false
 
+[[bench]]
+name = "representative"
+harness = false
+
 [lints.rust]
 missing_docs = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
