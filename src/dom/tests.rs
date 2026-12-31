@@ -112,6 +112,181 @@ fn indexed_foreign_attribute_lookup_remains_case_sensitive() {
 }
 
 #[test]
+fn type_positions_distinguish_namespaces_and_follow_sibling_order() {
+    let mut tree = Tree::new();
+    let mut ids = Vec::new();
+    for index in 0..12 {
+        let namespace = if index % 2 == 0 { ns!(svg) } else { ns!(html) };
+        let id = tree.push(NodeData::Element(Element::new(
+            QualName::new(None, namespace, LocalName::from("a")),
+            Vec::new(),
+            None,
+            false,
+        )));
+        tree.append(tree.document, id);
+        ids.push(id);
+    }
+    tree.insert_before(ids[0], ids[10]);
+    let document = Document { tree };
+    let matched = |query| {
+        document
+            .select(query)
+            .unwrap()
+            .iter()
+            .map(|element| element.node().id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(matched("a:nth-of-type(2)"), [ids[0], ids[3]]);
+    assert_eq!(matched("a:nth-last-of-type(2)"), [ids[6], ids[9]]);
+    assert_eq!(matched("a:nth-of-type(6)"), [ids[8], ids[11]]);
+}
+
+#[test]
+fn repeated_parent_boundary_checks_bound_work_across_comment_gaps() {
+    let count = 128;
+    let comments = "<!--skip-->".repeat(count);
+    let children = "<article></article>".repeat(count);
+    for boundary in [
+        "first-child",
+        "last-child",
+        "only-child",
+        "nth-child(1)",
+        "nth-last-child(1)",
+        "first-of-type",
+        "last-of-type",
+        "only-of-type",
+        "nth-of-type(1)",
+        "nth-last-of-type(1)",
+    ] {
+        let query = format!("section:{boundary} > article");
+        for (neighbor, expected) in [("", count), ("<section></section>", 0)] {
+            let document = parse(&format!(
+                "<main>{neighbor}{comments}<section id='target'>{children}</section>{comments}{neighbor}</main>"
+            ));
+            let section = document.select_first("#target").unwrap().unwrap();
+            document.tree.node_reads.set(0);
+            assert_eq!(section.select(&query).unwrap().len(), expected, "{query}");
+            let reads = document.tree.node_reads.get();
+            assert!(reads < 32 * count, "{query}: {reads} node reads");
+        }
+    }
+}
+
+#[test]
+fn repeated_nested_sibling_searches_bound_work_across_comment_gaps() {
+    let count = 128;
+    for (query, expected) in [
+        (":is(header + article) > span", count),
+        (":not(header + article) > span", 0),
+        (":where(aside + article) > span", 0),
+        (":is(aside ~ article) > span", 0),
+        (":where(header ~ article) > span", count),
+        (":not(aside ~ article) > span", count),
+        (
+            ":is(aside ~ article, nav ~ article, header ~ article) > span",
+            count,
+        ),
+        (":is(aside ~ *) span", 0),
+        (":is(aside ~ *) > *", 0),
+        (":is(aside + *) > *", 0),
+        (
+            ":is(aside + article) > span, :where(header ~ article) > span",
+            count,
+        ),
+        (
+            ":is(aside ~ article) > span, :where(header ~ article) > span",
+            count,
+        ),
+        (
+            ":is(aside ~ article) > i, :where(header ~ article) > span",
+            count,
+        ),
+    ] {
+        let reads = |gap| {
+            let document = parse(&format!(
+                "<main><header></header>{}<article><i></i>{}</article></main>",
+                "<!--skip-->".repeat(gap),
+                "<span><b></b></span>".repeat(count),
+            ));
+            let article = document.select_first("article").unwrap().unwrap();
+            document.tree.node_reads.set(0);
+            assert_eq!(article.select(query).unwrap().len(), expected, "{query}");
+            document.tree.node_reads.get()
+        };
+        assert!(reads(count) <= reads(0) + count, "{query}");
+    }
+}
+
+#[test]
+fn child_boundary_misses_stop_at_the_nearest_element_across_comments() {
+    let gap = "<!--skip-->".repeat(8);
+    let reads_for = |count| {
+        let document = parse(&format!(
+            "<main><article></article>{gap}{}{gap}<article></article></main>",
+            "<span></span>".repeat(count),
+        ));
+        let articles = document.select("article").unwrap();
+        let first = articles.first().unwrap();
+        let last = articles.last().unwrap();
+        document.tree.node_reads.set(0);
+        assert_eq!(
+            document.select_first("article:not(:last-child)").unwrap(),
+            Some(first)
+        );
+        assert_eq!(last.select_first(":not(:first-child)").unwrap(), Some(last));
+        let reads = document.tree.node_reads.get();
+
+        let rank = count + 2;
+        let exact = format!("article:nth-child({rank}), article:nth-last-child({rank})");
+        assert!(document.select(&exact).unwrap().iter().eq([first, last]));
+        reads
+    };
+    assert_eq!(reads_for(1), reads_for(1_001));
+}
+
+#[test]
+fn cold_tag_filtered_first_of_type_does_not_scan_the_suffix() {
+    let reads_for_suffix = |suffix| {
+        let document = parse(&format!(
+            "<main>{}<article id='first'></article>{}</main>",
+            "<span></span>".repeat(8),
+            "<article></article>".repeat(suffix),
+        ));
+        document.tree.node_reads.set(0);
+        let first = document
+            .select_first("article:nth-of-type(1)")
+            .unwrap()
+            .unwrap();
+        let reads = document.tree.node_reads.get();
+        assert_eq!(first.attr("id"), Some("first"));
+        reads
+    };
+    assert_eq!(reads_for_suffix(0), reads_for_suffix(1_000));
+}
+
+#[test]
+fn sparse_type_positions_have_linear_total_work_in_both_directions() {
+    let count = 128;
+    let block = "<span></span>".repeat(9) + "<article></article>";
+    let document = parse(&format!("<main>{}</main>", block.repeat(count)));
+    let articles = document.select("article").unwrap();
+    for (query, reverse) in [
+        ("article:nth-of-type(odd)", false),
+        ("article:nth-last-of-type(odd)", true),
+    ] {
+        let selector = Selector::parse(query).unwrap();
+        document.tree.node_reads.set(0);
+        for i in 0..count {
+            let index = if reverse { count - 1 - i } else { i };
+            let article = articles.get(index).unwrap();
+            assert_eq!(selector.matches(article.node()), i % 2 == 0, "{query}: {i}");
+        }
+        let reads = document.tree.node_reads.get();
+        assert!(reads < 40 * count * 10, "{query}: {reads} node reads");
+    }
+}
+
+#[test]
 fn template_contents_are_explicitly_reachable() {
     let document = parse(
         r#"
@@ -698,10 +873,10 @@ fn reachable_node_count(tree: &Tree) -> usize {
     let mut pending = vec![tree.document];
 
     while let Some(id) = pending.pop() {
-        if reachable[id.0] {
+        if reachable[id.index()] {
             continue;
         }
-        reachable[id.0] = true;
+        reachable[id.index()] = true;
 
         let node = tree.node(id);
         if let Some(next_sibling) = node.next_sibling {

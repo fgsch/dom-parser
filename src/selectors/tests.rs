@@ -641,7 +641,7 @@ fn supports_child_position_pseudo_classes() {
 }
 
 #[test]
-fn positional_cache_is_lazy_and_scoped_to_evaluated_parents() {
+fn scoped_positional_selectors_count_siblings_outside_the_scope() {
     let document = parse(
         r#"
             <main>
@@ -657,24 +657,54 @@ fn positional_cache_is_lazy_and_scoped_to_evaluated_parents() {
             </main>
             "#,
     );
-    let ordinary = Selector::parse("li").unwrap();
     let structural = Selector::parse("li:nth-child(2)").unwrap();
     let o1 = document.select_first("#o1").unwrap().unwrap();
+    let o2 = document.select_first("#o2").unwrap().unwrap();
     let o3 = document.select_first("#o3").unwrap().unwrap();
     let u1 = document.select_first("#u1").unwrap().unwrap();
-    let mut context = MatchContext::default();
+    let u2 = document.select_first("#u2").unwrap().unwrap();
 
-    assert!(ordinary.matches_with_context(o1.node(), &mut context));
-    assert!(context.positions.is_empty());
+    assert!(!structural.matches(o1.node()));
+    assert!(structural.matches(o2.node()));
+    assert!(!structural.matches(o3.node()));
+    assert!(!structural.matches(u1.node()));
+    assert_eq!(u2.select_first_with(&structural), Some(u2));
+    assert!(document.select_with(&structural).iter().eq([o2, u2]));
+}
 
-    assert!(!structural.matches_with_context(o1.node(), &mut context));
-    assert_eq!(context.positions.len(), 3);
+#[test]
+fn mixed_siblings_keep_child_and_type_ranks_in_both_directions() {
+    let mut html = String::from("<main>");
+    for i in 1..=13 {
+        write!(
+            html,
+            "<section></section>text<!--skip--><article>{i}</article>"
+        )
+        .unwrap();
+    }
+    html.push_str("<aside></aside></main>");
+    let document = parse(&html);
+    let articles = document.select("article").unwrap();
 
-    assert!(!structural.matches_with_context(o3.node(), &mut context));
-    assert_eq!(context.positions.len(), 3);
-
-    assert!(!structural.matches_with_context(u1.node(), &mut context));
-    assert_eq!(context.positions.len(), 5);
+    for (query, index) in [
+        ("article:nth-last-of-type(11)", 3),
+        ("article:nth-child(20)", 10),
+        ("article:nth-last-child(22)", 3),
+        ("article:nth-of-type(10)", 10),
+        ("article:nth-last-of-type(4):nth-child(20)", 10),
+        ("article:nth-child(2):first-of-type", 1),
+        ("article:last-of-type:nth-last-child(2)", 13),
+    ] {
+        let selector = Selector::parse(query).unwrap();
+        let target = articles.get(index - 1).unwrap();
+        assert!(selector.matches(target.node()), "{query}");
+        assert_eq!(target.select_first_with(&selector), Some(target), "{query}");
+        assert!(
+            document.select_with(&selector).iter().eq([target]),
+            "{query}"
+        );
+    }
+    assert_eq!(document.select("main > :only-of-type").unwrap().len(), 1);
 }
 
 #[test]
@@ -1230,11 +1260,9 @@ fn general_sibling_cache_preserves_short_circuiting_and_caches_long_scans() {
 
     assert!(selector.matches_with_context(articles.first().unwrap().node(), &mut context));
     assert!(context.general_sibling_boundaries.is_empty());
-    assert!(context.positions.is_empty());
 
     assert!(selector.matches_with_context(articles.last().unwrap().node(), &mut context));
     assert_eq!(context.general_sibling_boundaries.len(), 1);
-    assert_eq!(context.positions.len(), 21);
 
     assert!(!missing.matches_with_context(articles.last().unwrap().node(), &mut context));
     assert_eq!(context.general_sibling_boundaries.len(), 2);
@@ -1344,6 +1372,95 @@ fn descendant_searches_distinguish_shared_ancestors_from_branch_matches() {
     let paragraphs = scope.select("p").unwrap();
     let standalone = paragraphs.iter().filter(|p| selector.matches(p.node()));
     assert!(scope.select_with(&selector).iter().eq(standalone));
+}
+
+#[test]
+fn general_sibling_tag_misses_reuse_an_existing_prefix_bitmap() {
+    let prefix = format!("x-{}", "a".repeat(256));
+    let hit = format!("<{prefix}b></{prefix}b>");
+    // Even the longest scan stops one miss short of the parent-wide fallback.
+    let misses = format!("<{prefix}a></{prefix}a>").repeat(15);
+    let document = parse(&format!("<main>{hit}{misses}{hit}{misses}{hit}</main>"));
+    let selector = Selector::parse(&format!("main {prefix}b ~ *")).unwrap();
+    let siblings = document.select("main > *").unwrap();
+    assert_eq!(siblings.len(), 33);
+    let mut context = MatchContext::default();
+    for (index, sibling) in siblings.iter().enumerate() {
+        assert_eq!(
+            selector.matches_with_context(sibling.node(), &mut context),
+            index != 0
+        );
+    }
+    // Check `*` per candidate, each predecessor's tag once, and `main` once.
+    let checks = context.compound_checks;
+    assert!(checks <= 2 * siblings.len(), "{checks} compound checks");
+}
+
+#[test]
+fn nested_general_sibling_tag_misses_reuse_the_prefix() {
+    let count = 128;
+    let prefix = format!("x-{}", "a".repeat(4_000));
+    let document = parse(&format!(
+        "<main><{prefix}a></{prefix}a><article>{}</article></main>",
+        "<span></span>".repeat(count),
+    ));
+    let selector = Selector::parse(&format!(":is(main {prefix}b ~ article) > span")).unwrap();
+    let spans = document.select("span").unwrap();
+    assert_eq!(spans.len(), count);
+    let mut context = MatchContext::default();
+    for span in &spans {
+        assert!(!selector.matches_with_context(span.node(), &mut context));
+    }
+    // The span, :is() and article are checked per candidate, the long tag once.
+    assert!(context.compound_checks <= 3 * count + 1);
+}
+
+#[test]
+fn shared_parent_class_and_tag_misses_are_not_rescanned_for_every_child() {
+    let count = 128;
+    let prefix = format!("x-{}", "a".repeat(4_000));
+    let document = parse(&format!(
+        "<main><{prefix}a class='{}'>{}</{prefix}a></main>",
+        "present ".repeat(count),
+        "<article></article>".repeat(count),
+    ));
+    let articles = document.select("article").unwrap();
+    assert_eq!(articles.len(), count);
+    let missing_tag = format!("main {prefix}b > article");
+    for query in ["main .missing > article", &missing_tag] {
+        let selector = Selector::parse(query).unwrap();
+        let mut context = MatchContext::default();
+        for article in &articles {
+            assert!(!selector.matches_with_context(article.node(), &mut context));
+        }
+        // One rightmost check per article and one comparison on the parent.
+        assert!(context.compound_checks <= count + 1, "{query}");
+    }
+}
+
+#[test]
+fn parent_answers_distinguish_lists_and_preserve_the_last_branch() {
+    let document = parse("<header></header><article><span></span><span></span></article>");
+    let mut branches = vec![":is(aside ~ article) > span"; MAX_SELECTOR_LIST_ITEMS];
+    *branches.last_mut().unwrap() = ":is(header + article) > span";
+    let selector = Selector::parse(&branches.join(", ")).unwrap();
+    assert_eq!(document.select_with(&selector).len(), 2);
+    let nested = ":is(:is(aside ~ article) > span), :where(:is(header + article) > span)";
+    assert_eq!(document.select(nested).unwrap().len(), 2);
+}
+
+#[test]
+fn nested_sibling_results_distinguish_right_hand_nodes_and_selector_branches() {
+    let document = parse(
+        "<main><article><span>before</span></article><header></header>\
+         <article><span>after</span></article></main>\
+         <aside><nav></nav><article><span>nav</span></article></aside>\
+         <footer><article><span>neither</span></article></footer>",
+    );
+    let matches = document
+        .select(":is(header ~ article, nav ~ article) > span")
+        .unwrap();
+    assert_eq!(matches.texts().collect::<Vec<_>>(), ["after", "nav"]);
 }
 
 #[test]
