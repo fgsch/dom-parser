@@ -409,6 +409,9 @@ impl CompoundSelector {
     fn matches_after_tag(&self, element: ElementRef<'_>, context: &mut MatchContext) -> bool {
         let node = element.node();
         if !self.ids.is_empty() || !self.classes.is_empty() {
+            if !element.has_attributes() {
+                return false;
+            }
             let quirks_mode = node.quirks_mode() == QuirksMode::Quirks;
             if self
                 .ids

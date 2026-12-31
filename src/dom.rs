@@ -573,38 +573,58 @@ impl<'a> NodeRef<'a> {
     where
         'a: 's,
     {
-        // When a sibling list ends, resume at the first ancestor that might
-        // have a sibling. Stop at the scope root without following its sibling.
-        let mut resume = self.id;
+        let tree = &self.document.tree;
+        // Only a whole-document query can use the entire arena. The first
+        // node is the document itself, already handled by the caller.
+        let mut linear =
+            (self.id == tree.document && tree.in_document_order).then_some(1..tree.nodes.len());
+        let mut linked = self.linked_descendants();
+        std::iter::from_fn(move || {
+            let matches = |id| {
+                self.wrap(id)
+                    .as_element()
+                    .filter(|element| selector.matches_with_context(element.node(), context))
+            };
+            match &mut linear {
+                Some(range) => range.map(NodeId::new).find_map(matches),
+                None => linked.find_map(matches),
+            }
+        })
+    }
+
+    fn linked_descendants(self) -> impl Iterator<Item = NodeId> + 'a {
+        // Count every deferred sibling, but keep only the outermost eight
+        // links inline. Further branches need no extra storage.
+        let mut pending = [None; 8];
+        let mut len = 0;
         let mut next = self.node().first_child;
         std::iter::from_fn(move || {
-            loop {
-                let Some(id) = next else {
-                    if resume == self.id {
-                        return None;
+            let id = next?;
+            let node = self.document.tree.node(id);
+            next = match (node.first_child, node.next_sibling) {
+                (Some(child), Some(sibling)) => {
+                    if let Some(slot) = pending.get_mut(len) {
+                        *slot = Some(sibling);
                     }
-                    let finished = self.document.tree.node(resume);
-                    next = finished.next_sibling;
-                    resume = finished.parent.expect("descendant has a parent");
-                    continue;
-                };
-                let node = self.document.tree.node(id);
-                if let Some(child) = node.first_child {
-                    // Skip chains of last children on the way back up.
-                    if node.next_sibling.is_some() {
-                        resume = id;
-                    }
-                    next = Some(child);
-                } else {
-                    next = node.next_sibling;
+                    len += 1;
+                    Some(child)
                 }
-                if matches!(node.data, NodeData::Element(_)) {
-                    let candidate = self.wrap(id);
-                    if selector.matches_with_context(candidate, context) {
-                        return Some(ElementRef { node: candidate });
+                (Some(id), None) | (None, Some(id)) => Some(id),
+                (None, None) if len == 0 => None,
+                (None, None) => {
+                    len -= 1;
+                    if let Some(sibling) = pending.get(len) {
+                        *sibling
+                    } else {
+                        // A deferred sibling exists below the scope root. Walk
+                        // back to it only when it didn't fit in the buffer.
+                        self.wrap(id)
+                            .ancestors()
+                            .find_map(|a| a.node().next_sibling)
                     }
                 }
-            }
+            };
+            Some(id)
         })
     }
 
@@ -1229,6 +1249,10 @@ impl<'a> ElementRef<'a> {
         &self.element().name
     }
 
+    pub(crate) fn has_attributes(self) -> bool {
+        !self.element().attrs.is_empty()
+    }
+
     pub(crate) fn unnamespaced_attr(self, name: &str) -> Option<&'a str> {
         let element = self.element();
         element
@@ -1256,6 +1280,8 @@ struct Tree {
     quirks_mode: QuirksMode,
     parse_errors: Vec<String>,
     parse_errors_truncated: bool,
+    // Set at the end of parsing, once the tree is immutable.
+    in_document_order: bool,
     #[cfg(test)]
     node_reads: std::cell::Cell<usize>,
 }
@@ -1270,6 +1296,7 @@ impl Tree {
             #[cfg(test)]
             node_reads: std::cell::Cell::new(0),
             parse_errors_truncated: false,
+            in_document_order: false,
         };
         tree.document = tree.push(NodeData::Document);
         tree
@@ -1284,12 +1311,18 @@ impl Tree {
     fn compact(&mut self) {
         let mut reachable = vec![false; self.nodes.len()];
         let mut pending = vec![self.document];
+        let mut next_index = 0;
+        let mut in_order = true;
 
         while let Some(id) = pending.pop() {
             if reachable[id.index()] {
                 continue;
             }
             reachable[id.index()] = true;
+            // Compaction preserves the relative order of surviving nodes.
+            // Gaps are fine, but the HTML tree builder can move nodes.
+            in_order &= id.index() >= next_index;
+            next_index = id.index() + 1;
 
             let node = self.node(id);
             if let Some(next_sibling) = node.next_sibling {
@@ -1301,10 +1334,13 @@ impl Tree {
             if let NodeData::Element(element) = &node.data
                 && let Some(template_contents) = element.template_contents
             {
+                // Inert content survives compaction but is not a descendant.
+                in_order = false;
                 pending.push(template_contents);
             }
         }
 
+        self.in_document_order = in_order;
         if reachable.iter().all(|reachable| *reachable) {
             return;
         }

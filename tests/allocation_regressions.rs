@@ -176,6 +176,16 @@ fn matcher_allocations_have_bounded_complexity_overhead_and_growth() {
     assert_eq!(matched.unwrap().tag_name(), "span");
     assert_eq!(stats.allocated_bytes, 0);
 
+    // A scoped query must walk the links even on a document in arena order.
+    let scope = pending.select_first("main").unwrap().unwrap();
+    AllocationStats::begin();
+    let missing = scope.select_with(black_box(&miss));
+    let matched = scope.select_first_with(black_box(&first));
+    let stats = AllocationStats::finish();
+    assert!(missing.is_empty());
+    assert_eq!(matched.unwrap().tag_name(), "span");
+    assert_eq!(stats.allocated_bytes, 0);
+
     let articles = sibling_document.select("article").unwrap();
     let deep_articles = deep_siblings.select("article").unwrap();
     let divs = deep_document.select("div").unwrap();
