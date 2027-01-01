@@ -540,6 +540,21 @@ fn scoped_selection_can_match_the_starting_element() {
 }
 
 #[test]
+fn selection_follows_document_order_after_table_foster_parenting() {
+    let document =
+        parse("<table><tr><td><span>cell</span></td></tr><p>before</p></table><p>after</p>");
+    let selector = Selector::parse("span, p").unwrap();
+    assert_eq!(
+        document.select_first_with(&selector).unwrap().text(),
+        "before"
+    );
+    assert_eq!(
+        document.select_with(&selector).texts().collect::<Vec<_>>(),
+        ["before", "cell", "after"]
+    );
+}
+
+#[test]
 fn selection_resumes_outer_siblings_without_crossing_the_scope() {
     let document = parse(
         "<main><article>t<div><span>A</span><i>B</i></div><!--gap-->\
